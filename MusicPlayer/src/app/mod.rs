@@ -187,16 +187,12 @@ pub struct App {
     pub sleep_timer: Option<Instant>,
     /// Sleep timer duration in minutes.
     pub sleep_timer_minutes: u64,
-    /// Auto-embed cover art into ID3 after download.
-    pub cover_embed: bool,
     /// Audio visualizer enabled.
     pub visualizer: bool,
     /// Visualizer color preset name.
     pub visualizer_color: Option<String>,
     /// Visualizer style: "bars", "wave", "dual", "spectrum", "dots".
     pub visualizer_style: Option<String>,
-    /// Auto-download lyrics via LRCLIB after download completes.
-    pub lyric_download: bool,
     /// Visualizer animation phase (advances every frame while playing).
     pub visualizer_phase: f32,
     /// Monotonic timestamp used to keep visualizer speed independent of FPS.
@@ -329,11 +325,9 @@ impl App {
             theme_name: "mocha".to_string(),
             sleep_timer: None,
             sleep_timer_minutes: 0,
-            cover_embed: true,
             visualizer: false,
             visualizer_color: None,
             visualizer_style: None,
-            lyric_download: false,
             visualizer_phase: 0.0,
             visualizer_last_tick: Instant::now(),
             plugin_dl_tx,
@@ -388,11 +382,9 @@ impl App {
                 app.download.search_source = src.clone();
             }
         }
-        app.cover_embed = config.cover_embed;
         app.visualizer = config.visualizer;
         app.visualizer_color = config.visualizer_color.clone();
         app.visualizer_style = config.visualizer_style.clone();
-        app.lyric_download = config.lyric_download;
         Ok(app)
     }
 
@@ -540,27 +532,6 @@ impl App {
             }
         }
         results
-    }
-
-    /// Download lyrics for a track via LRCLIB API and save .lrc file next to it.
-    /// Called automatically after download completes if `lyric_download` config is enabled.
-    #[cfg(feature = "download")]
-    pub fn download_lyrics_for_track(&mut self, mp3_path: &PathBuf) -> Result<()> {
-        let artist = mp3_path.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let title = artist.clone();
-        
-        let results = self.fetch_lyrics_from_api(&artist, &title);
-        if let Some(result) = results.into_iter().next() {
-            if result.synced && !result.lyrics.is_empty() {
-                let lrc_path = mp3_path.with_extension("lrc");
-                std::fs::write(&lrc_path, &result.lyrics)?;
-                self.set_toast(format!("Lyrics saved for {}", result.title));
-            }
-        }
-        Ok(())
     }
 
     /// Cycle sleep timer: off -> 15 -> 30 -> 60 -> 90 -> 120 -> off.

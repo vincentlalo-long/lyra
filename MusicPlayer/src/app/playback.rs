@@ -73,11 +73,7 @@ impl App {
             ViewMode::Browser => self.browser.next(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.next("");
-                } else if self.download.show_metadata_form {
-                    self.download.form_field_idx = (self.download.form_field_idx + 1) % 6;
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = (self.download.selected_result + 1) % self.download.search_results.len();
                 }
             }
@@ -102,11 +98,7 @@ impl App {
             ViewMode::Browser => self.browser.previous(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.previous("");
-                } else if self.download.show_metadata_form {
-                    self.download.form_field_idx = if self.download.form_field_idx == 0 { 5 } else { self.download.form_field_idx - 1 };
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = if self.download.selected_result == 0 {
                         self.download.search_results.len() - 1
                     } else {

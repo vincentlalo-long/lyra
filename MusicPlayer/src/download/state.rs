@@ -443,31 +443,29 @@ impl DownloadState {
     }
 
     /// Refresh decoded preview image based on currently selected candidate or custom local cover
-    pub fn update_cover_preview(&mut self) {        let path_to_load = if self.cover_picker_selected == 0 {
-            if let Some(custom) = &self.form_custom_cover {
-                if std::path::Path::new(custom).exists() {
-                    Some(custom.clone())
-                } else {
-                    None
-                }
+    pub fn update_cover_preview(&mut self) {
+        let existing = |p: &Option<String>| {
+            p.as_ref().filter(|s| std::path::Path::new(s).exists()).cloned()
+        };
+        let candidate_at = |idx: usize| -> Option<String> {
+            let cand_idx = idx.min(self.cover_candidates.len().saturating_sub(1));
+            self.cover_candidates
+                .get(cand_idx)
+                .and_then(|c| existing(&c.cached_path))
+        };
+
+        let path_to_load = if !self.show_cover_picker_modal {
+            if self.form_custom_cover.is_some() {
+                existing(&self.form_custom_cover)
+            } else if !self.cover_candidates.is_empty() {
+                candidate_at(self.selected_cover.unwrap_or(0))
             } else {
                 None
             }
+        } else if self.cover_picker_selected == 0 {
+            existing(&self.form_custom_cover)
         } else if !self.cover_candidates.is_empty() {
-            let cand_idx = (self.cover_picker_selected - 1).min(self.cover_candidates.len() - 1);
-            if let Some(cand) = self.cover_candidates.get(cand_idx) {
-                if let Some(cached) = &cand.cached_path {
-                    if std::path::Path::new(cached).exists() {
-                        Some(cached.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+            candidate_at(self.cover_picker_selected - 1)
         } else {
             None
         };

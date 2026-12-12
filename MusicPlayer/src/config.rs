@@ -89,7 +89,8 @@ pub struct Config {
     pub search_source: Option<String>,
     /// Theme preset name, if present.
     pub theme: Option<String>,
-    /// Auto-embed cover art into ID3 after download.
+    /// Auto-embed cover art into ID3 after download (kept for `config.toml` backwards compatibility).
+    #[allow(dead_code)]
     pub cover_embed: bool,
     /// Audio visualizer enabled.
     pub visualizer: bool,
@@ -97,7 +98,8 @@ pub struct Config {
     pub visualizer_color: Option<String>,
     /// Visualizer style: "bars", "wave", "dual".
     pub visualizer_style: Option<String>,
-    /// Auto-download lyrics via LRCLIB after download completes.
+    /// Auto-download lyrics via LRCLIB after download completes (kept for `config.toml` backwards compatibility).
+    #[allow(dead_code)]
     pub lyric_download: bool,
 }
 

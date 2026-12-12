@@ -25,6 +25,7 @@ impl App {
             if let Some(path) = pinned {
                 self.download.form_custom_cover = Some(path);
                 self.download.selected_cover = None;
+                self.download.cover_picker_selected = 0;
                 self.download.update_cover_preview();
             }
         }
@@ -283,40 +284,7 @@ impl App {
             self.set_toast("Downloader plugin is disabled (enable it in [5] Plugins)".to_string());
             return;
         }
-        if self.download.show_dir_picker {
-            if let Some(selected_dir) = self.download.dir_picker.enter() {
-                let path_str = selected_dir.to_string_lossy().to_string();
-                self.download.form_dir = selected_dir;
-                self.download.show_dir_picker = false;
-                if let Some(item) = self.config_paths.iter_mut().find(|p| p.id == "download_dir") {
-                    item.path = path_str.clone();
-                }
-                let _ = crate::config::Config::save_setting("download_dir", &path_str);
-            }
-        } else if self.download.show_metadata_form {
-            if self.download.form_field_idx == 4 {
-                // Save to field: open dir picker
-                self.download.dir_picker = crate::browser::FileBrowser::new(&self.download.form_dir);
-                self.download.show_dir_picker = true;
-            } else if self.download.form_field_idx == 5 {
-                // Cover field: open cover modal
-                self.download.cover_picker_selected = match self.download.selected_cover {
-                    Some(i) => i + 1,
-                    None => if self.download.form_custom_cover.is_some() { 0 } else { 1 },
-                };
-                self.download.cover_picker_input_active = true;
-                self.download.update_cover_preview();
-                self.download.show_cover_picker_modal = true;
-            } else if self.download.form_field_idx == 6 {
-                self.download.form_field_idx = 7;
-            } else if self.download.form_field_idx < 7 {
-                // Advance to next field on Enter
-                self.download.form_field_idx += 1;
-            } else {
-                // Field 7: Start download!
-                self.start_metadata_download();
-            }
-        } else if self.download.is_input_active {
+        if self.download.is_input_active {
             let q = self.download.query.trim().to_string();
             if q.is_empty() {
                 return;
@@ -492,6 +460,7 @@ impl App {
                 // confirmed crop focus flows through the local path.
                 self.download.form_custom_cover = Some(path);
                 self.download.selected_cover = None;
+                self.download.cover_picker_selected = 0;
                 self.download.update_cover_preview();
                 if !self.download.open_crop_modal() {
                     self.set_toast("Staged image unreadable, crop cancelled".to_string());
@@ -550,17 +519,7 @@ impl App {
                 let mp3_p = PathBuf::from(mp3_path);
                 // Sorted insert that preserves playing/selected cursors
                 // by path identity (no display/cursor jump mid-playback).
-                self.playlist.insert_sorted(mp3_p.clone());
-                // Auto-embed cover art into ID3 after download (if enabled).
-                if self.cover_embed {
-                    self.embed_cover_for_track(&mp3_p);
-                }
-                // Auto-download lyrics via LRCLIB after download (if enabled).
-                if self.lyric_download {
-                    if let Err(e) = self.download_lyrics_for_track(&mp3_p) {
-                        self.set_toast(format!("Lyrics download failed: {e}"));
-                    }
-                }
+                self.playlist.insert_sorted(mp3_p);
             }
             DownloadEvent::Error { seq, message } => {
                 if let Some(s) = seq {
@@ -571,74 +530,6 @@ impl App {
                 }
                 self.download.is_searching = false;
                 self.download.last_error = Some(message);
-            }
-        }
-    }
-
-    /// Embeds cover art (cover.jpg / cover.png next to the track) into the
-    /// track's ID3 APIC frame using a Python helper (mutagen). Silent on
-    /// failure — cover embedding is a nice-to-have, not a blocker.
-    pub fn embed_cover_for_track(&mut self, mp3_path: &PathBuf) {
-        let parent = match mp3_path.parent() {
-            Some(p) => p,
-            None => return,
-        };
-        // Find cover image next to the track.
-        let cover_exts = ["cover.jpg", "cover.jpeg", "cover.png", "cover.webp"];
-        let cover_path = cover_exts.iter().find_map(|name| {
-            let p = parent.join(name);
-            if p.is_file() { Some(p) } else { None }
-        });
-        let Some(cover_path) = cover_path else {
-            return;
-        };
-
-        let mp3_str = mp3_path.to_string_lossy().to_string();
-        let cover_str = cover_path.to_string_lossy().to_string();
-
-        // Escape backslashes and quotes for safe embedding in a Python string literal.
-        let mp3_py = mp3_str.replace('\\', "\\\\").replace('"', "\\\"");
-        let cover_py = cover_str.replace('\\', "\\\\").replace('"', "\\\"");
-
-        let python_code = format!(
-            "from mutagen.id3 import ID3, APIC\n\
-             from mutagen.mp3 import MP3\n\
-             try:\n\
-                 audio = MP3(\"{mp3}\", ID3=ID3)\n\
-                 try:\n\
-                     tags = audio.tags\n\
-                 except Exception:\n\
-                     tags = ID3()\n\
-                     audio.tags = tags\n\
-                 tags.delall(\"APIC\")\n\
-                 with open(\"{cover}\", \"rb\") as f:\n\
-                     data = f.read()\n\
-                 mime = \"image/png\" if \"{cover}\".lower().endswith(\".png\") else \"image/jpeg\"\n\
-                 tags.add(APIC(encoding=3, mime=mime, type=3, desc=\"Cover\", data=data))\n\
-                 audio.save(v2_version=3)\n\
-                 print(\"OK\")\n\
-             except Exception as e:\n\
-                 print(f\"ERR: {{e}}\")\n",
-            mp3 = mp3_py,
-            cover = cover_py,
-        );
-
-        let output = std::process::Command::new("python3")
-            .args(["-c", &python_code])
-            .output();
-
-        match output {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if stdout.trim() == "OK" {
-                    self.set_toast(format!("Cover embedded: {}", mp3_path.display()));
-                    self.meta_cache.remove(mp3_path);
-                } else {
-                    self.set_toast(format!("Cover embed failed: {stdout}"));
-                }
-            }
-            Err(e) => {
-                self.set_toast(format!("Cover embed failed: python3 not available ({e})"));
             }
         }
     }

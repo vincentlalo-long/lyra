@@ -392,7 +392,7 @@ pub(super) fn render_metadata_form(frame: &mut Frame, app: &mut App) {
                 spans.push(Span::styled("Lang", Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD)));
             }
             spans.extend([
-                Span::styled(" | Tab/↓: ", Style::default().fg(app.theme.faint)),
+                Span::styled(" | Tab: ", Style::default().fg(app.theme.faint)),
                 Span::styled("Next", Style::default().fg(app.theme.text)),
                 Span::styled(" | Ctrl+Enter: ", Style::default().fg(app.theme.faint)),
                 Span::styled("Download", Style::default().fg(app.theme.success).add_modifier(Modifier::BOLD)),
