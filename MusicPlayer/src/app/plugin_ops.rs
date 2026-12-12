@@ -48,15 +48,16 @@ impl App {
     }
 
     /// Re-derives mirrored runtime flags from plugin states.
-    /// Call after any toggle/remove/restore (and at startup).
-    /// `preserve_lyrics_choice`: when true (interactive toggle), turning the
-    /// lyrics plugin back ON restores the karaoke layout.
-    pub fn sync_plugin_runtime_flags(&mut self, preserve_lyrics_choice: bool) {
+    /// Call after any toggle/remove/restore (passing `Some(id)` for the
+    /// plugin that changed) and at startup (passing `None`).
+    pub fn sync_plugin_runtime_flags(&mut self, changed_plugin: Option<PluginId>) {
         self.notifications_enabled = self.plugin_enabled(PluginId::Notify);
-        self.visualizer = self.plugin_enabled(PluginId::Visualizer);
+        if changed_plugin.is_none() || changed_plugin == Some(PluginId::Visualizer) {
+            self.visualizer = self.plugin_enabled(PluginId::Visualizer);
+        }
         if !self.plugin_enabled(PluginId::Lyrics) {
             self.show_lyrics = false;
-        } else if preserve_lyrics_choice {
+        } else if changed_plugin.is_none() || changed_plugin == Some(PluginId::Lyrics) {
             self.show_lyrics = true;
         }
         // A disabled genre plugin must not keep filtering the library.
@@ -91,9 +92,11 @@ impl App {
                 let status = if p.enabled { "Enabled" } else { "Disabled" };
                 self.set_toast(format!("Plugin '{name}': {status}"));
             }
-            let enabled = self.plugins[self.plugin_selected].enabled;
+            let changed_id = self.plugins[self.plugin_selected].plugin_id();
             // Disabled plugins take effect immediately — no recompile needed.
-            self.sync_plugin_runtime_flags(enabled);
+            if let Some(id) = changed_id {
+                self.sync_plugin_runtime_flags(Some(id));
+            }
             let _ = crate::plugin::ManagedPlugin::save_plugins(&self.plugins);
         } else if self.plugin_selected < n_plugins + n_paths {
             let path_idx = self.plugin_selected - n_plugins;
@@ -163,7 +166,9 @@ impl App {
             p_mut.is_removed = true;
             p_mut.enabled = false;
             let name = p_mut.name.clone();
-            self.sync_plugin_runtime_flags(false);
+            if let Some(id) = p_mut.plugin_id() {
+                self.sync_plugin_runtime_flags(Some(id));
+            }
             let _ = crate::plugin::ManagedPlugin::save_plugins(&self.plugins);
             self.set_toast(format!("Removed plugin: {name} (press 'r' to restore)"));
         } else {
@@ -178,7 +183,9 @@ impl App {
             p.is_removed = false;
             p.enabled = true;
             let name = p.name.clone();
-            self.sync_plugin_runtime_flags(true);
+            if let Some(id) = p.plugin_id() {
+                self.sync_plugin_runtime_flags(Some(id));
+            }
             let _ = crate::plugin::ManagedPlugin::save_plugins(&self.plugins);
             self.set_toast(format!("Restored plugin: {name}"));
         }
@@ -376,14 +383,7 @@ impl App {
             Ok(v) => {
                 let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("?");
                 let msg = v.get("message").and_then(|s| s.as_str()).unwrap_or("");
-                let mut text = format!("'{}': {status} — {msg}", item.name);
-                // Toasts are one line; keep them readable.
-                const MAX: usize = 110;
-                if text.len() > MAX {
-                    text.truncate(MAX);
-                    text.push('…');
-                }
-                self.set_toast(text);
+                self.set_toast(format_plugin_run_toast(&item.name, status, msg));
             }
             Err(e) => self.set_toast(format!("Run failed: {e}")),
         }
@@ -466,6 +466,33 @@ impl App {
         } else {
             self.set_toast("Checking for updates...".to_string());
             crate::update::spawn_check(self.update_tx.clone(), true);
+        }
+    }
+}
+
+fn format_plugin_run_toast(name: &str, status: &str, msg: &str) -> String {
+    let text = format!("'{name}': {status} — {msg}");
+    // Toasts are one line; keep them readable.
+    crate::ui::playlist::truncate_ellipsis(&text, 110)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn test_format_plugin_run_toast_utf8_no_panic() {
+        for pad in ["", "a", "ab"] {
+            let msg = format!(
+                "Tiếng Việt có dấu rất dài để kiểm tra cắt chuỗi an toàn: {pad}{}",
+                "ế".repeat(40)
+            );
+            assert!(msg.len() > 150);
+            let out = format_plugin_run_toast("vn-plugin", "ok", &msg);
+            assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+            assert!(UnicodeWidthStr::width(out.as_str()) <= 110);
+            assert!(out.ends_with('…'));
         }
     }
 }

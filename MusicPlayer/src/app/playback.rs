@@ -550,13 +550,6 @@ impl App {
                 return;
             }
 
-            // If playlist only has 1 track: always repeat it
-            if self.playlist.songs.len() == 1 {
-                let song_path = self.playlist.songs[0].clone();
-                self.play_track(&song_path);
-                return;
-            }
-
             match self.repeat_mode {
                 RepeatMode::Track => {
                     self.replay_current_track();
@@ -565,9 +558,11 @@ impl App {
                     self.play_next_track();
                 }
                 RepeatMode::Off => {
-                    // Stop at the end of the *visible* list so playback
-                    // never leaks into filtered-out tracks.
-                    if self.playlist_filter_active() {
+                    if !self.queue.is_empty() {
+                        self.play_next_track();
+                    } else if self.playlist_filter_active() {
+                        // Stop at the end of the *visible* list so playback
+                        // never leaks into filtered-out tracks.
                         let indices = self.playlist_visible_indices_any();
                         if !self.playlist.playing_is_last_visible(&indices) {
                             self.play_next_track();
@@ -578,6 +573,20 @@ impl App {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    pub fn check_sleep_timer(&mut self) {
+        if let Some(start) = self.sleep_timer {
+            if self.sleep_timer_minutes > 0
+                && start.elapsed() >= std::time::Duration::from_secs(self.sleep_timer_minutes * 60)
+            {
+                self.sleep_timer = None;
+                if !self.audio.is_paused {
+                    self.audio.toggle_pause();
+                }
+                self.set_toast("Sleep timer: playback stopped".to_string());
             }
         }
     }

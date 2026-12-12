@@ -371,8 +371,7 @@ impl App {
         // Derive runtime flags from saved plugin states (a plugin disabled
         // in a previous session stays off — no recompile needed).
         // Lyrics layout defaults ON when its plugin ships enabled.
-        let lyrics_on = app.plugin_enabled(crate::plugin::PluginId::Lyrics);
-        app.sync_plugin_runtime_flags(lyrics_on);
+        app.sync_plugin_runtime_flags(None);
         // Persisted search result limit (Plugins settings row / E).
         #[cfg(feature = "download")]
         if let Some(n) = config.search_limit {
@@ -1325,6 +1324,61 @@ mod tests {
             assert_eq!(app.pending_replace, Some(0), "still replacing after opening album folder");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sleep_timer_never_unpauses_already_paused_audio() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.audio.is_paused = true;
+            app.sleep_timer_minutes = 1;
+            app.sleep_timer = Some(std::time::Instant::now() - std::time::Duration::from_secs(120));
+            app.check_sleep_timer();
+            assert!(app.audio.is_paused, "expired sleep timer must not resume paused audio");
+            assert!(app.sleep_timer.is_none());
+        }
+    }
+
+    #[test]
+    fn test_auto_advance_single_song_respects_repeat_off() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let s1 = temp_dir.join("OnlySong.mp3");
+            app.playlist.set_songs(vec![s1]);
+            app.playlist.playing_index = Some(0);
+            app.repeat_mode = RepeatMode::Off;
+            app.queue = PlayQueue::new();
+            app.queue.now_from_queue = true;
+            app.audio.is_paused = false;
+            app.audio.mark_finished_for_tests(); // sink is empty -> is_finished() == true
+            app.check_auto_advance();
+            // Must NOT replay when RepeatMode::Off and queue is empty
+            assert!(app.current_playing_path.is_none());
+            assert!(
+                app.queue.now_from_queue,
+                "RepeatMode::Off on a 1-song playlist with empty queue must not invoke play_track"
+            );
+        }
+    }
+
+    #[test]
+    fn test_toggling_notify_preserves_manual_lyrics_and_visualizer_flags() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.show_lyrics = false;
+            app.visualizer = true;
+            let notify_idx = app
+                .plugins
+                .iter()
+                .position(|p| p.plugin_id() == Some(crate::plugin::PluginId::Notify))
+                .unwrap();
+            app.plugins[notify_idx].is_removed = false;
+            app.plugin_selected = notify_idx;
+            app.toggle_selected_plugin();
+            app.toggle_selected_plugin();
+            assert!(!app.show_lyrics, "re-enabling Notify must not force show_lyrics=true");
+            assert!(app.visualizer, "re-enabling Notify must not reset visualizer");
+        }
     }
 }
 

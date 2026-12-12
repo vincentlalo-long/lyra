@@ -13,7 +13,7 @@ mod genre_tagger;
 mod help;
 mod loading;
 mod lyrics;
-mod playlist;
+pub(crate) mod playlist;
 mod playlist_io;
 mod plugins;
 mod queue;

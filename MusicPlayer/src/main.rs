@@ -191,15 +191,7 @@ fn run_loop(terminal: &mut terminal::Tui, app: &mut App) -> Result<()> {
         app.check_auto_advance();
 
         // Sleep timer: pause playback when the timer expires.
-        if let Some(start) = app.sleep_timer {
-            if app.sleep_timer_minutes > 0
-                && start.elapsed() >= std::time::Duration::from_secs(app.sleep_timer_minutes * 60)
-            {
-                app.sleep_timer = None;
-                app.audio.toggle_pause();
-                app.set_toast("Sleep timer: playback stopped".to_string());
-            }
-        }
+        app.check_sleep_timer();
 
         // Update background scan animation and receive results
         app.check_scan();
@@ -227,7 +219,11 @@ fn run_loop(terminal: &mut terminal::Tui, app: &mut App) -> Result<()> {
             .as_secs_f32()
             .min(0.1);
         app.visualizer_last_tick = now;
-        let speed = if !app.audio.is_paused { 3.2 } else { 0.8 };
+        let speed = if !app.audio.is_paused && app.current_playing_path.is_some() {
+            3.2
+        } else {
+            0.8
+        };
         app.visualizer_phase = (app.visualizer_phase + dt * speed) % 10000.0;
 
         terminal.draw(|frame| ui::render(frame, app))?;
