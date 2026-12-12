@@ -128,13 +128,6 @@ impl App {
                 }
             }
             ViewMode::Browser => self.browser.page_down(&self.search_query, 10),
-            #[cfg(feature = "download")]
-            ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.page_down("", 5);
-                }
-            }
-            #[cfg(not(feature = "download"))]
             ViewMode::Extensions => {}
             ViewMode::Plugins => {
                 let max = self.total_plugin_items().saturating_sub(1);
@@ -157,13 +150,6 @@ impl App {
                 }
             }
             ViewMode::Browser => self.browser.page_up(&self.search_query, 10),
-            #[cfg(feature = "download")]
-            ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.page_up("", 5);
-                }
-            }
-            #[cfg(not(feature = "download"))]
             ViewMode::Extensions => {}
             ViewMode::Plugins => {
                 self.plugin_selected = self.plugin_selected.saturating_sub(4);
@@ -183,9 +169,7 @@ impl App {
             ViewMode::Browser => self.browser.first(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.first("");
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = 0;
                 }
             }
@@ -209,9 +193,7 @@ impl App {
             ViewMode::Browser => self.browser.last(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.last("");
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = self.download.search_results.len() - 1;
                 }
             }
@@ -317,8 +299,16 @@ impl App {
 
     pub fn on_enter(&mut self) {
         if self.is_searching {
+            let empty_matches = match self.view_mode {
+                ViewMode::Playlist => self.playlist_visible_indices_any().is_empty(),
+                ViewMode::Browser => self.browser.filtered_indices(&self.search_query).is_empty(),
+                _ => false,
+            };
             self.is_searching = false;
             self.search_query.clear();
+            if empty_matches {
+                return;
+            }
         }
 
         match self.view_mode {

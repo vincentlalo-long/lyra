@@ -69,6 +69,7 @@ impl App {
         self.download.show_metadata_form = false;
         self.download.crop_staging = false;
         self.download.next_form_seq();
+        self.download.next_cover_seq();
         let seq = self.download.next_download_seq();
         self.downloader.start_download(req, seq);
     }
@@ -262,8 +263,9 @@ impl App {
         self.download.file_hover_preview = None;
         self.download.file_hover_path = None;
         let form_seq = self.download.next_form_seq();
+        let cover_seq = self.download.next_cover_seq();
         let src = self.download.cover_source.clone();
-        self.downloader.fetch_covers_query(artist.clone(), title.clone(), None, Some(src), form_seq);
+        self.downloader.fetch_covers_query(artist.clone(), title.clone(), None, Some(src), cover_seq);
         // Background lyric probe for the Lyrics-row badge (silent on failure).
         // A positive LRCLIB hit is authoritative and the download will use it,
         // so skip the (slower) combined probe in that case.
@@ -407,6 +409,13 @@ impl App {
                 self.download.selected_result = 0;
                 self.download.is_input_active = false;
             }
+            DownloadEvent::SearchError { seq, message } => {
+                if seq != self.download.search_seq {
+                    return;
+                }
+                self.download.is_searching = false;
+                self.download.last_error = Some(message);
+            }
             DownloadEvent::InfoLoaded {
                 seq,
                 url,
@@ -474,10 +483,12 @@ impl App {
                 self.set_toast(format!("Crop staging failed: {message}"));
             }
             DownloadEvent::CoverLoading => {
-                self.download.is_cover_loading = true;
+                if self.download.show_metadata_form {
+                    self.download.is_cover_loading = true;
+                }
             }
             DownloadEvent::CoverResults { seq, items } => {
-                if seq != self.download.form_seq {
+                if seq != self.download.cover_seq || !self.download.show_metadata_form {
                     return;
                 }
                 self.download.is_cover_loading = false;
@@ -485,6 +496,9 @@ impl App {
                 if self.download.form_custom_cover.is_none() && !self.download.cover_candidates.is_empty() {
                     self.download.selected_cover = Some(0);
                     self.download.cover_picker_selected = 1;
+                } else if self.download.cover_candidates.is_empty() {
+                    self.download.selected_cover = None;
+                    self.download.cover_picker_selected = 0;
                 }
                 self.download.update_cover_preview();
             }
@@ -527,8 +541,9 @@ impl App {
                         return;
                     }
                     self.download.is_downloading = false;
+                } else {
+                    self.download.is_searching = false;
                 }
-                self.download.is_searching = false;
                 self.download.last_error = Some(message);
             }
         }
@@ -644,6 +659,80 @@ mod tests {
             app.start_metadata_download();
             assert_eq!(app.download.active_title, "First");
             assert!(app.download.show_metadata_form, "form stays open when blocked");
+        }
+    }
+
+    #[test]
+    fn test_stale_search_error_and_download_error_preserve_active_search() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.search_seq = 2;
+            app.download.is_searching = true;
+            app.download.download_seq = 2;
+            app.download.is_downloading = true;
+
+            // (a) Stale SearchError (seq=1 when search_seq=2) must be ignored.
+            app.handle_download_event(DownloadEvent::SearchError {
+                seq: 1,
+                message: "stale search error".into(),
+            });
+            assert!(app.download.is_searching);
+            assert!(app.download.last_error.is_none());
+
+            // (b) Active download Error (seq=Some(2)) must NOT clear active is_searching spinner.
+            app.handle_download_event(DownloadEvent::Error {
+                seq: Some(2),
+                message: "download failed".into(),
+            });
+            assert!(!app.download.is_downloading);
+            assert!(app.download.is_searching, "download error must preserve active search spinner");
+            assert_eq!(app.download.last_error.as_deref(), Some("download failed"));
+
+            // Matching SearchError (seq=2) clears is_searching and records error.
+            app.handle_download_event(DownloadEvent::SearchError {
+                seq: 2,
+                message: "current search error".into(),
+            });
+            assert!(!app.download.is_searching);
+            assert_eq!(app.download.last_error.as_deref(), Some("current search error"));
+        }
+    }
+
+    #[test]
+    fn test_stale_cover_results_after_cycling_cover_source_ignored() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.view_mode = crate::app::ViewMode::Extensions;
+            app.download.show_metadata_form = true;
+            app.download.form_field_idx = 5;
+            app.download.cover_source = "itunes".into();
+            app.download.cover_seq = 1;
+            app.download.is_cover_loading = true;
+
+            // Press 's' to cycle cover_source from "itunes" -> "youtube".
+            crate::input::handle_key(&mut app, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+            assert_eq!(app.download.cover_source, "youtube");
+            assert_eq!(app.download.cover_seq, 2);
+            assert!(!app.download.is_cover_loading);
+
+            // Stale CoverResults with seq=1 must be ignored.
+            app.handle_download_event(DownloadEvent::CoverResults {
+                seq: 1,
+                items: vec![CoverCandidate {
+                    source: "itunes".into(),
+                    artist: "A".into(),
+                    title: "T".into(),
+                    album: "Alb".into(),
+                    year: String::new(),
+                    cover_url: "https://example.com/stale.jpg".into(),
+                    score: 99.0,
+                    cached_path: None,
+                }],
+            });
+            assert!(app.download.cover_candidates.is_empty(), "stale CoverResults must be ignored");
+            assert!(app.download.selected_cover.is_none());
+            assert_eq!(app.download.cover_picker_selected, 0);
         }
     }
 }

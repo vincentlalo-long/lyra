@@ -308,8 +308,8 @@ impl Downloader {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::Error {
-                seq: None,
+            let _ = sender.send(DownloadEvent::SearchError {
+                seq,
                 message: "Too many background requests; please wait a moment.".to_string(),
             });
             return;
@@ -342,14 +342,14 @@ impl Downloader {
                     }
                     let err = String::from_utf8_lossy(&out.stderr);
                     let msg = extract_json_error(&text, &err, "No search results found.");
-                    let _ = sender.send(DownloadEvent::Error {
-                        seq: None,
+                    let _ = sender.send(DownloadEvent::SearchError {
+                        seq,
                         message: msg,
                     });
                 }
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error {
-                        seq: None,
+                    let _ = sender.send(DownloadEvent::SearchError {
+                        seq,
                         message: format_spawn_error("run search", &e),
                     });
                 }
@@ -373,8 +373,8 @@ impl Downloader {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::Error {
-                seq: None,
+            let _ = sender.send(DownloadEvent::SearchError {
+                seq,
                 message: "Too many background requests; please wait a moment.".to_string(),
             });
             return;
@@ -428,14 +428,14 @@ impl Downloader {
                     }
                     let err = String::from_utf8_lossy(&out.stderr);
                     let msg = extract_json_error(&text, &err, "No downloadable match found.");
-                    let _ = sender.send(DownloadEvent::Error {
-                        seq: None,
+                    let _ = sender.send(DownloadEvent::SearchError {
+                        seq,
                         message: msg,
                     });
                 }
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error {
-                        seq: None,
+                    let _ = sender.send(DownloadEvent::SearchError {
+                        seq,
                         message: format_spawn_error("resolve track", &e),
                     });
                 }
@@ -447,8 +447,8 @@ impl Downloader {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::Error {
-                seq: None,
+            let _ = sender.send(DownloadEvent::SearchError {
+                seq,
                 message: "Too many background requests; please wait a moment.".to_string(),
             });
             return;
@@ -487,14 +487,14 @@ impl Downloader {
                     }
                     let err = String::from_utf8_lossy(&out.stderr);
                     let msg = extract_json_error(&text, &err, "Failed to parse video info");
-                    let _ = sender.send(DownloadEvent::Error {
-                        seq: None,
+                    let _ = sender.send(DownloadEvent::SearchError {
+                        seq,
                         message: msg,
                     });
                 }
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error {
-                        seq: None,
+                    let _ = sender.send(DownloadEvent::SearchError {
+                        seq,
                         message: format_spawn_error("fetch info", &e),
                     });
                 }

@@ -66,12 +66,14 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                         app.download.cover_preview_art = None;
                         app.download.cover_preview_path = None;
                         app.download.cover_picker_selected = 0;
+                        app.download.is_cover_loading = true;
+                        let cover_seq = app.download.next_cover_seq();
                         app.downloader.fetch_covers_query(
                             app.download.form_artist.clone(),
                             app.download.form_title.clone(),
                             Some(q),
                             Some("all".to_string()),
-                            app.download.form_seq,
+                            cover_seq,
                         );
                     }
                     app.download.cover_picker_input_active = false;
@@ -128,7 +130,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                 }
             }
             KeyCode::Enter => {
-                if app.download.cover_picker_selected == 0 {
+                if app.download.cover_picker_selected == 0 || app.download.cover_candidates.is_empty() {
                     app.download.cover_file_picker = crate::browser::FileBrowser::for_images(&app.download.form_dir);
                     app.download.show_cover_file_picker = true;
                     app.download.refresh_file_hover();
@@ -260,6 +262,9 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
         // Cancel modal via Esc or Ctrl+C
         if event.code == KeyCode::Esc || (has_ctrl && (event.code == KeyCode::Char('c') || event.code == KeyCode::Char('C'))) {
             app.download.show_metadata_form = false;
+            app.download.crop_staging = false;
+            app.download.next_form_seq();
+            app.download.next_cover_seq();
             return true;
         }
 
@@ -338,11 +343,6 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
         }
 
         match event.code {
-            KeyCode::Esc => {
-                app.download.show_metadata_form = false;
-                app.download.crop_staging = false;
-                app.download.next_form_seq();
-            }
             KeyCode::Tab => {
                 let next = (app.download.form_field_idx + 1) % 8;
                 app.download.move_form_field(next);
@@ -386,10 +386,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                     app.download.dir_picker = crate::browser::FileBrowser::for_dirs(&app.download.form_dir);
                     app.download.show_dir_picker = true;
                 } else if app.download.form_field_idx == 5 {
-                    app.download.cover_picker_selected = match app.download.selected_cover {
-                        Some(i) => i + 1,
-                        None => if app.download.form_custom_cover.is_some() { 0 } else { 1 },
-                    };
+                    sync_cover_picker_selected(app);
                     app.download.cover_picker_input_active = true;
                     app.download.update_cover_preview();
                     app.download.show_cover_picker_modal = true;
@@ -435,7 +432,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                 if app.download.form_field_idx == 5 {
                     app.download.form_custom_cover = None;
                     app.download.selected_cover = None;
-                    app.download.cover_picker_selected = 1;
+                    sync_cover_picker_selected(app);
                     app.download.update_cover_preview();
                 }
             }
@@ -452,7 +449,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                 if app.download.form_field_idx == 5 {
                     app.download.form_custom_cover = None;
                     app.download.selected_cover = None;
-                    app.download.cover_picker_selected = 1;
+                    sync_cover_picker_selected(app);
                     app.download.update_cover_preview();
                 }
             }
@@ -480,10 +477,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
             }
             KeyCode::Char(c) => {
                 if app.download.form_field_idx == 5 && (c == 'p' || c == 'P' || c == 'v' || c == 'V') {
-                    app.download.cover_picker_selected = match app.download.selected_cover {
-                        Some(i) => i + 1,
-                        None => if app.download.form_custom_cover.is_some() { 0 } else { 1 },
-                    };
+                    sync_cover_picker_selected(app);
                     app.download.cover_picker_input_active = true;
                     app.download.update_cover_preview();
                     app.download.show_cover_picker_modal = true;
@@ -710,6 +704,18 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
     true
 }
 
+fn sync_cover_picker_selected(app: &mut App) {
+    app.download.cover_picker_selected =
+        if app.download.form_custom_cover.is_some() || app.download.cover_candidates.is_empty() {
+            0
+        } else {
+            match app.download.selected_cover {
+                Some(i) => i + 1,
+                None => 1,
+            }
+        };
+}
+
 fn cycle_cover(app: &mut App, dir: i32) {
     app.download.form_custom_cover = None;
     let n = app.download.cover_candidates.len();
@@ -753,6 +759,8 @@ fn cycle_cover_source(app: &mut App) {
     app.download.cover_source = next.to_string();
     app.download.cover_candidates.clear();
     app.download.selected_cover = None;
+    app.download.cover_picker_selected = 0;
+    let cover_seq = app.download.next_cover_seq();
     if next == "youtube" {
         app.download.is_cover_loading = false;
         app.download.update_cover_preview();
@@ -762,7 +770,7 @@ fn cycle_cover_source(app: &mut App) {
     app.download.is_cover_loading = true;
     let artist = app.download.form_artist.clone();
     let title = app.download.form_title.clone();
-    app.downloader.fetch_covers_query(artist, title, None, Some(next.to_string()), app.download.form_seq);
+    app.downloader.fetch_covers_query(artist, title, None, Some(next.to_string()), cover_seq);
     app.set_toast(format!("Cover source: {next} (searching...)"));
 }
 
@@ -1202,6 +1210,66 @@ mod tests {
             handle_download_key(&mut app, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
             assert_eq!(app.download.cover_source, "youtube");
             assert!(!app.download.is_cover_loading);
+        }
+    }
+
+    #[test]
+    fn test_metadata_form_esc_and_ctrl_c_reset_crop_staging_and_bump_form_seq() {
+        use crate::download::events::DownloadEvent;
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let staged_img = temp_dir.join(format!("lyra_staged_cancel_{}.png", std::process::id()));
+            image::RgbImage::new(20, 20).save(&staged_img).unwrap();
+
+            for cancel_key in [
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            ] {
+                app.download.show_metadata_form = true;
+                app.download.show_crop_modal = false;
+                app.download.crop_staging = true;
+                app.download.form_custom_cover = None;
+                let old_seq = app.download.form_seq;
+
+                handle_download_key(&mut app, cancel_key);
+                assert!(!app.download.show_metadata_form);
+                assert!(!app.download.crop_staging);
+                assert_ne!(app.download.form_seq, old_seq);
+
+                // Late ImageStaged carrying the pre-cancel form_seq must be ignored.
+                app.handle_download_event(DownloadEvent::ImageStaged {
+                    seq: old_seq,
+                    path: staged_img.to_string_lossy().to_string(),
+                });
+                assert!(!app.download.show_crop_modal);
+                assert!(app.download.form_custom_cover.is_none());
+            }
+
+            let _ = std::fs::remove_file(&staged_img);
+        }
+    }
+
+    #[test]
+    fn test_cover_picker_empty_candidates_enter_opens_local_file_picker() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.show_metadata_form = true;
+            app.download.form_field_idx = 5;
+            app.download.cover_candidates.clear();
+            app.download.form_custom_cover = None;
+            app.download.selected_cover = None;
+
+            // Open cover picker modal via Enter on field 5
+            handle_download_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(app.download.show_cover_picker_modal);
+            assert_eq!(app.download.cover_picker_selected, 0);
+
+            // Leave search bar with Tab, then press Enter -> opens local file picker
+            handle_download_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+            assert!(!app.download.cover_picker_input_active);
+            handle_download_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(app.download.show_cover_file_picker);
+            assert_eq!(app.download.selected_cover, None);
         }
     }
 }

@@ -336,3 +336,111 @@ fn test_edit_track_rename_without_lrc_succeeds_and_rejects_backslash() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_edit_track_allows_ellipses_and_rejects_dot_and_dotdot() {
+    let dir = std::env::temp_dir().join(format!("lyra_edit_dots_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let mp3 = dir.join("orig.mp3");
+    let _ = std::fs::write(&mp3, b"audio");
+
+    if let Ok(mut app) = App::new(&dir) {
+        app.view_mode = crate::app::ViewMode::Browser;
+
+        // ".." and "." and "../escape.mp3" must all be rejected
+        for bad in ["../escape.mp3", "..", "."] {
+            app.browser_modal = Some(BrowserActionModal::EditTrack {
+                target_file: mp3.clone(),
+                field_idx: 3,
+                title: "T".into(),
+                artist: "A".into(),
+                album: "Alb".into(),
+                file_name: bad.into(),
+            });
+            app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(mp3.exists(), "must not rename for bad input '{bad}'");
+            assert_eq!(
+                app.toast_text(),
+                Some("Invalid file name (path separators not allowed)"),
+                "expected invalid filename toast for '{bad}'"
+            );
+        }
+
+        // Valid filename containing ellipses ("Wait...mp3") must succeed
+        app.browser_modal = Some(BrowserActionModal::EditTrack {
+            target_file: mp3.clone(),
+            field_idx: 3,
+            title: "Wait...".into(),
+            artist: "A".into(),
+            album: "Alb".into(),
+            file_name: "Wait...mp3".into(),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(dir.join("Wait...mp3").exists());
+        assert!(!mp3.exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_browser_prompts_resolve_unfiltered_index_under_search_filter() {
+    let dir = std::env::temp_dir().join(format!("lyra_filter_prompts_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let a = dir.join("Alpha.mp3");
+    let b = dir.join("Beta.mp3");
+    let z = dir.join("Zebra.mp3");
+    for f in [&a, &b, &z] {
+        let _ = std::fs::write(f, b"mp3");
+    }
+
+    if let Ok(mut app) = App::new(&dir) {
+        app.view_mode = crate::app::ViewMode::Browser;
+        app.browser.current_dir = std::fs::canonicalize(&dir).unwrap();
+        app.browser.refresh();
+
+        let canon_z = std::fs::canonicalize(&z).unwrap();
+        let z_idx = app.browser.entries.iter().position(|p| p == &canon_z).unwrap();
+        assert!(z_idx >= 2, "Zebra.mp3 unfiltered index should exceed filtered.len()");
+
+        app.search_query = "zebra".into();
+        let filtered = app.browser.filtered_indices(&app.search_query);
+        assert_eq!(filtered.len(), 1);
+        app.browser.selected = z_idx;
+
+        app.browser_edit_prompt();
+        match &app.browser_modal {
+            Some(BrowserActionModal::EditTrack { target_file, .. }) => {
+                assert_eq!(target_file, &canon_z);
+            }
+            other => panic!("expected EditTrack for Zebra.mp3, got {other:?}"),
+        }
+        app.browser_modal = None;
+
+        app.browser_set_cover_prompt();
+        match &app.browser_modal {
+            Some(BrowserActionModal::SetCover { target_file, .. }) => {
+                assert_eq!(target_file, &canon_z);
+            }
+            other => panic!("expected SetCover for Zebra.mp3, got {other:?}"),
+        }
+        app.browser_modal = None;
+
+        app.browser_move_track_prompt();
+        match &app.browser_modal {
+            Some(BrowserActionModal::MoveTrack { target_file, .. }) => {
+                assert_eq!(target_file, &canon_z);
+            }
+            other => panic!("expected MoveTrack for Zebra.mp3, got {other:?}"),
+        }
+        app.browser_modal = None;
+
+        app.browser_delete_selected();
+        assert!(!canon_z.exists(), "filtered Zebra.mp3 should be deleted");
+        assert!(a.exists() && b.exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

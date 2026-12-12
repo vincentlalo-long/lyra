@@ -89,6 +89,10 @@ pub enum DownloadEvent {
         seq: u64,
         items: Vec<SearchItem>,
     },
+    SearchError {
+        seq: u64,
+        message: String,
+    },
     InfoLoaded {
         seq: u64,
         url: String,

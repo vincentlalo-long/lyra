@@ -131,6 +131,7 @@ pub struct DownloadState {
     // Monotonic sequence IDs to drop stale async worker events
     pub search_seq: u64,
     pub form_seq: u64,
+    pub cover_seq: u64,
     pub download_seq: u64,
 }
 
@@ -218,6 +219,7 @@ impl DownloadState {
 
             search_seq: 0,
             form_seq: 0,
+            cover_seq: 0,
             download_seq: 0,
         }
     }
@@ -230,6 +232,11 @@ impl DownloadState {
     pub fn next_form_seq(&mut self) -> u64 {
         self.form_seq = self.form_seq.wrapping_add(1);
         self.form_seq
+    }
+
+    pub fn next_cover_seq(&mut self) -> u64 {
+        self.cover_seq = self.cover_seq.wrapping_add(1);
+        self.cover_seq
     }
 
     pub fn next_download_seq(&mut self) -> u64 {

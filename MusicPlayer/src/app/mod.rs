@@ -781,7 +781,7 @@ impl App {
 }
 
 /// Returns `selected` if it belongs to `filtered`, otherwise the first filtered index.
-fn pick_filtered(filtered: &[usize], selected: usize) -> Option<usize> {
+pub(super) fn pick_filtered(filtered: &[usize], selected: usize) -> Option<usize> {
     if filtered.contains(&selected) {
         Some(selected)
     } else {
@@ -1296,6 +1296,50 @@ mod tests {
             assert_eq!(app.playlist.selected, 2);
             assert_eq!(app.get_selected_path(), Some(s2));
         }
+    }
+
+    #[test]
+    fn test_empty_search_match_enter_does_not_play_or_enter_hidden_row() {
+        let base = std::env::temp_dir().join(format!("lyra_empty_search_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = base.join("AlbumDir");
+        let _ = std::fs::create_dir_all(&sub);
+        let song = base.join("Song.mp3");
+        let _ = std::fs::write(&song, b"mp3");
+
+        if let Ok(mut app) = App::new(&base) {
+            // 1. Playlist mode: '/' query with 0 matches + Enter must NOT start playback.
+            app.view_mode = ViewMode::Playlist;
+            app.playlist.set_songs(vec![song]);
+            app.playlist.selected = 0;
+            app.is_searching = true;
+            app.search_query = "zzz_no_match".into();
+            app.snap_selection_to_filter();
+
+            app.on_enter();
+            assert!(!app.is_searching);
+            assert!(app.search_query.is_empty());
+            assert!(app.current_playing_path.is_none(), "must not play hidden pre-search song");
+
+            // 2. Browser mode: '/' query with 0 matches + Enter must NOT enter directory.
+            app.view_mode = ViewMode::Browser;
+            let canon_base = std::fs::canonicalize(&base).unwrap();
+            let canon_sub = std::fs::canonicalize(&sub).unwrap();
+            app.browser.current_dir = canon_base.clone();
+            app.browser.refresh();
+            let dir_idx = app.browser.entries.iter().position(|p| p == &canon_sub).unwrap();
+            app.browser.selected = dir_idx;
+            app.is_searching = true;
+            app.search_query = "zzz_no_match".into();
+            app.snap_selection_to_filter();
+
+            app.on_enter();
+            assert!(!app.is_searching);
+            assert!(app.search_query.is_empty());
+            assert_eq!(app.browser.current_dir, canon_base, "must not enter hidden pre-search dir");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

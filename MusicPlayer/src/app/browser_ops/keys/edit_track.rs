@@ -276,12 +276,23 @@ impl App {
     /// Validates `wanted` as a sibling file name and renames `target_file`
     /// along with any companion `.lrc` file, updating in-memory references.
     fn try_rename_track(&mut self, target_file: &Path, wanted: &str) -> Result<PathBuf, String> {
+        let is_bad_name = |name: &str| {
+            name.is_empty()
+                || name.contains('/')
+                || name.contains('\\')
+                || Path::new(name)
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        };
+        if is_bad_name(wanted) {
+            return Err("Invalid file name (path separators not allowed)".to_string());
+        }
         let wanted_name = if Path::new(wanted).extension().is_some() {
             wanted.to_string()
         } else {
             format!("{wanted}.mp3")
         };
-        if wanted_name.contains('/') || wanted_name.contains('\\') || wanted_name.contains("..") {
+        if is_bad_name(&wanted_name) {
             return Err("Invalid file name (path separators not allowed)".to_string());
         }
         let Some(parent) = target_file.parent() else {

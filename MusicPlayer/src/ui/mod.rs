@@ -334,6 +334,9 @@ pub(crate) fn is_any_overlay_modal_open(app: &App) -> bool {
 
 #[cfg(feature = "download")]
 fn is_download_cover_active(app: &App) -> bool {
+    if app.download.show_dir_picker {
+        return false;
+    }
     app.download.show_crop_modal
         || app.download.show_cover_picker_modal
         || (app.download.show_metadata_form && app.download.cover_preview_art.is_some())
@@ -451,6 +454,14 @@ mod tests {
             {
                 app.view_mode = ViewMode::Extensions;
                 assert!(!should_show_kitty_cover(&app));
+                app.download.show_metadata_form = true;
+                app.download.cover_preview_art = Some(crate::cover::AlbumArt::empty());
+                assert!(should_show_kitty_cover(&app), "metadata form with preview must show Kitty cover");
+                app.download.show_dir_picker = true;
+                assert!(!should_show_kitty_cover(&app), "dir_picker must hide Kitty cover preview");
+                app.download.show_dir_picker = false;
+                app.download.show_metadata_form = false;
+                app.download.cover_preview_art = None;
                 app.download.show_crop_modal = true;
                 assert!(should_show_kitty_cover(&app), "crop modal must allow Kitty preview");
             }
