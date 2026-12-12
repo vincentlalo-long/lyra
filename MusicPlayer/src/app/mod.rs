@@ -171,7 +171,7 @@ pub struct App {
     pub lyric_search_modal: Option<LyricSearchModal>,
     /// Background LRCLIB lyric search receiver, drained every main-loop tick.
     #[cfg(feature = "download")]
-    pub lyric_search_rx: Option<plugin_mpsc::Receiver<Vec<LyricSearchResult>>>,
+    pub lyric_search_rx: Option<plugin_mpsc::Receiver<std::result::Result<Vec<LyricSearchResult>, String>>>,
     /// Caret (char index) inside the active browser-modal text input.
     /// Reset to end-of-text whenever a modal opens or its field changes.
     pub browser_caret: usize,
@@ -564,51 +564,26 @@ impl App {
             }
             cmd.arg("--json");
 
-            let mut results = Vec::new();
-            if let Ok(output) = cmd.output() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if let Ok(data) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
-                    if let Some(items) = data.get("items").and_then(|v| v.as_array()) {
-                        for item in items {
-                            let lyrics = item
-                                .get("lyrics")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            if lyrics.is_empty() {
-                                continue;
-                            }
-                            results.push(LyricSearchResult {
-                                artist: item
-                                    .get("artist")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&artist)
-                                    .to_string(),
-                                title: item
-                                    .get("title")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&title)
-                                    .to_string(),
-                                album: item
-                                    .get("album")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                duration: item
-                                    .get("duration")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0),
-                                lyrics,
-                                synced: item
-                                    .get("synced")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false),
-                            });
-                        }
+            let outcome = match cmd.output() {
+                Ok(output) => {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if !output.status.success() {
+                        Err(crate::download::worker::extract_json_error(
+                            &stdout,
+                            &stderr,
+                            "Lyric search failed.",
+                        ))
+                    } else {
+                        parse_lyric_search_json(&stdout, &artist, &title)
                     }
                 }
-            }
-            let _ = tx.send(results);
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err("Python 3 ('python3') not found on system. Please install python3.".to_string())
+                }
+                Err(e) => Err(format!("Lyric search failed to start: {e}")),
+            };
+            let _ = tx.send(outcome);
         });
     }
 
@@ -619,7 +594,7 @@ impl App {
             return;
         };
         match rx.try_recv() {
-            Ok(results) => {
+            Ok(Ok(results)) => {
                 if let Some(modal) = &mut self.lyric_search_modal {
                     modal.results = results;
                     modal.selected = 0;
@@ -627,11 +602,19 @@ impl App {
                 }
                 self.lyric_search_rx = None;
             }
+            Ok(Err(msg)) => {
+                if let Some(modal) = &mut self.lyric_search_modal {
+                    modal.is_loading = false;
+                }
+                self.lyric_search_rx = None;
+                self.set_toast(msg);
+            }
             Err(plugin_mpsc::TryRecvError::Disconnected) => {
                 if let Some(modal) = &mut self.lyric_search_modal {
                     modal.is_loading = false;
                 }
                 self.lyric_search_rx = None;
+                self.set_toast("Lyric search worker disconnected".to_string());
             }
             Err(plugin_mpsc::TryRecvError::Empty) => {}
         }
@@ -1160,11 +1143,177 @@ mod tests {
     #[cfg(not(feature = "download"))]
     #[test]
     fn test_start_lyric_search_without_download_feature_sets_toast() {
-        let temp_dir = std::env::temp_dir();
+        let temp_dir = std::env::temp_dir().join(format!("lyra_no_dl_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
         if let Ok(mut app) = App::new(&temp_dir) {
             app.start_lyric_search();
             assert!(app.lyric_search_modal.is_none());
             assert!(app.toast_text().is_some_and(|t| t.contains("download")));
         }
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
+
+    #[cfg(feature = "download")]
+    #[test]
+    fn test_check_lyric_search_events_populates_results_on_ok() {
+        let temp_dir = std::env::temp_dir().join(format!("lyra_lrc_ok_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.lyric_search_modal = Some(LyricSearchModal {
+                query: "Sơn Tùng M-TP - Lạc Trôi".into(),
+                results: Vec::new(),
+                selected: 0,
+                song_path: Some(temp_dir.join("song.mp3")),
+                is_loading: true,
+            });
+            let (tx, rx) = plugin_mpsc::channel();
+            tx.send(Ok(vec![LyricSearchResult {
+                artist: "Sơn Tùng M-TP".into(),
+                title: "Lạc Trôi".into(),
+                album: "Single".into(),
+                duration: 230,
+                lyrics: "[00:01.00] Người theo hương hoa".into(),
+                synced: true,
+            }]))
+            .unwrap();
+            app.lyric_search_rx = Some(rx);
+
+            app.check_lyric_search_events();
+
+            let modal = app.lyric_search_modal.as_ref().unwrap();
+            assert!(!modal.is_loading);
+            assert_eq!(modal.results.len(), 1);
+            assert_eq!(modal.results[0].title, "Lạc Trôi");
+            assert!(app.lyric_search_rx.is_none());
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(feature = "download")]
+    #[test]
+    fn test_check_lyric_search_events_sets_toast_on_err() {
+        let temp_dir = std::env::temp_dir().join(format!("lyra_lrc_err_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.lyric_search_modal = Some(LyricSearchModal {
+                query: "Artist - Title".into(),
+                results: Vec::new(),
+                selected: 0,
+                song_path: Some(temp_dir.join("song.mp3")),
+                is_loading: true,
+            });
+            let (tx, rx) = plugin_mpsc::channel();
+            tx.send(Err("LRCLIB connection failed".to_string())).unwrap();
+            app.lyric_search_rx = Some(rx);
+
+            app.check_lyric_search_events();
+
+            let modal = app.lyric_search_modal.as_ref().unwrap();
+            assert!(!modal.is_loading);
+            assert!(modal.results.is_empty());
+            assert!(app.lyric_search_rx.is_none());
+            assert_eq!(app.toast_text(), Some("LRCLIB connection failed"));
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(feature = "download")]
+    #[test]
+    fn test_check_lyric_search_events_sets_toast_on_disconnect() {
+        let temp_dir = std::env::temp_dir().join(format!("lyra_lrc_disc_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.lyric_search_modal = Some(LyricSearchModal {
+                query: "Artist - Title".into(),
+                results: Vec::new(),
+                selected: 0,
+                song_path: Some(temp_dir.join("song.mp3")),
+                is_loading: true,
+            });
+            let (tx, rx) = plugin_mpsc::channel();
+            drop(tx);
+            app.lyric_search_rx = Some(rx);
+
+            app.check_lyric_search_events();
+
+            let modal = app.lyric_search_modal.as_ref().unwrap();
+            assert!(!modal.is_loading);
+            assert!(app.lyric_search_rx.is_none());
+            assert!(app.toast_text().is_some_and(|t| t.contains("disconnected")));
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(feature = "download")]
+    #[test]
+    fn test_parse_lyric_search_json_surfaces_error_and_items() {
+        let err_json = r#"{"type": "error", "message": "LRCLIB unreachable"}"#;
+        let err = parse_lyric_search_json(err_json, "Artist", "Title").unwrap_err();
+        assert_eq!(err, "LRCLIB unreachable");
+
+        let ok_json = r#"{"type": "lyric_search", "items": [{"artist": "Sơn Tùng M-TP", "title": "Lạc Trôi", "album": "", "duration": 230, "lyrics": "[00:01.00] Line", "synced": true}]}"#;
+        let items = parse_lyric_search_json(ok_json, "A", "T").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].artist, "Sơn Tùng M-TP");
+        assert!(items[0].synced);
+    }
+}
+
+#[cfg(feature = "download")]
+fn parse_lyric_search_json(
+    stdout: &str,
+    default_artist: &str,
+    default_title: &str,
+) -> std::result::Result<Vec<LyricSearchResult>, String> {
+    let data: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|e| format!("Invalid lyric search response: {e}"))?;
+    if data.get("type").and_then(|v| v.as_str()) == Some("error") {
+        let msg = data
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Lyric search failed.");
+        return Err(msg.to_string());
+    }
+    let mut results = Vec::new();
+    if let Some(items) = data.get("items").and_then(|v| v.as_array()) {
+        for item in items {
+            let lyrics = item
+                .get("lyrics")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if lyrics.is_empty() {
+                continue;
+            }
+            results.push(LyricSearchResult {
+                artist: item
+                    .get("artist")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(default_artist)
+                    .to_string(),
+                title: item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(default_title)
+                    .to_string(),
+                album: item
+                    .get("album")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                duration: item
+                    .get("duration")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                lyrics,
+                synced: item
+                    .get("synced")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            });
+        }
+    }
+    Ok(results)
 }
