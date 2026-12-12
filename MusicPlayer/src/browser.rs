@@ -44,7 +44,7 @@ pub struct FileBrowser {
 }
 
 impl FileBrowser {
-    pub fn new(start_dir: &Path) -> Self {
+    fn with_extensions(start_dir: &Path, allowed_extensions: Option<Vec<String>>) -> Self {
         let current_dir = match fs::canonicalize(start_dir) {
             Ok(absolute_path) => absolute_path,
             Err(_) => PathBuf::from("/"),
@@ -56,36 +56,36 @@ impl FileBrowser {
             selected: 0,
             show_hidden: false,
             state: ListState::default(),
-            allowed_extensions: Some(vec!["mp3".into(), "m3u".into(), "m3u8".into()]),
+            allowed_extensions,
         };
 
         browser.refresh();
         browser
     }
 
+    pub fn new(start_dir: &Path) -> Self {
+        Self::with_extensions(
+            start_dir,
+            Some(vec!["mp3".into(), "m3u".into(), "m3u8".into()]),
+        )
+    }
+
     #[allow(dead_code)]
     pub fn for_images(start_dir: &Path) -> Self {
-        let current_dir = match fs::canonicalize(start_dir) {
-            Ok(absolute_path) => absolute_path,
-            Err(_) => PathBuf::from("/"),
-        };
-
-        let mut browser = Self {
-            current_dir,
-            entries: Vec::new(),
-            selected: 0,
-            show_hidden: false,
-            state: ListState::default(),
-            allowed_extensions: Some(vec![
+        Self::with_extensions(
+            start_dir,
+            Some(vec![
                 "jpg".into(),
                 "jpeg".into(),
                 "png".into(),
                 "webp".into(),
             ]),
-        };
+        )
+    }
 
-        browser.refresh();
-        browser
+    #[allow(dead_code)]
+    pub fn for_dirs(start_dir: &Path) -> Self {
+        Self::with_extensions(start_dir, Some(Vec::new()))
     }
 
     pub fn toggle_hidden(&mut self) {
@@ -304,5 +304,18 @@ mod tests {
         assert_eq!(browser.current_dir, fs::canonicalize(&base_dir).unwrap());
 
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_file_browser_for_dirs_excludes_mp3_files() {
+        let dir = std::env::temp_dir().join(format!("lyra_dirs_only_{}", std::process::id()));
+        let sub = dir.join("SubAlbum");
+        let _ = fs::create_dir_all(&sub);
+        let _ = fs::write(dir.join("song.mp3"), b"mp3");
+
+        let browser = FileBrowser::for_dirs(&dir);
+        assert!(browser.entries.iter().all(|p| p.is_dir()), "dir picker must not contain audio files");
+        assert!(browser.entries.contains(&std::fs::canonicalize(&sub).unwrap()));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

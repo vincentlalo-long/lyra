@@ -383,7 +383,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
             }
             KeyCode::Enter => {
                 if app.download.form_field_idx == 4 {
-                    app.download.dir_picker = crate::browser::FileBrowser::new(&app.download.form_dir);
+                    app.download.dir_picker = crate::browser::FileBrowser::for_dirs(&app.download.form_dir);
                     app.download.show_dir_picker = true;
                 } else if app.download.form_field_idx == 5 {
                     app.download.cover_picker_selected = match app.download.selected_cover {
@@ -458,7 +458,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
             }
             KeyCode::Char(' ') => {
                 if app.download.form_field_idx == 4 {
-                    app.download.dir_picker = crate::browser::FileBrowser::new(&app.download.form_dir);
+                    app.download.dir_picker = crate::browser::FileBrowser::for_dirs(&app.download.form_dir);
                     app.download.show_dir_picker = true;
                 } else if app.download.form_field_idx == 5 {
                     cycle_cover(app, 1);

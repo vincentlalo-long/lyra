@@ -203,7 +203,7 @@ impl DownloadState {
             crop_staging: false,
 
             show_dir_picker: false,
-            dir_picker: crate::browser::FileBrowser::new(initial_dir),
+            dir_picker: crate::browser::FileBrowser::for_dirs(initial_dir),
 
             is_downloading: false,
             active_title: String::new(),

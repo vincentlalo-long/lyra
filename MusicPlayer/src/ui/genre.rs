@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
     Frame,
 };
 use crate::app::App;
@@ -18,7 +18,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     let total_rows = picker.genres.len() + 1;
     let rows = total_rows.min(16) as u16;
     let popup_height = (rows + 6).min(screen_area.height).max(9);
-    let popup_width = 54.min(screen_area.width);
+    let popup_width = 66.min(screen_area.width.saturating_sub(2));
 
     let vertical_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -110,12 +110,54 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         .constraints([Constraint::Min(1), Constraint::Length(2)])
         .split(inner);
 
-    frame.render_widget(List::new(items), chunks[0]);
+    let mut list_state = ListState::default().with_selected(Some(picker.selected));
+    frame.render_stateful_widget(List::new(items), chunks[0], &mut list_state);
     frame.render_widget(
         Paragraph::new(Line::from(vec![Span::styled(
-            " Enter/Space: Select • f: Apply Filter • q: Enqueue • Esc: Close ",
+            " Enter/Space: Select • f: Apply Filter • q: Enqueue • Esc: Close",
             Style::default().fg(app.theme.faint),
         )])),
         chunks[1],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{backend::TestBackend, Terminal};
+    use crate::app::App;
+    use crate::genre::GenrePicker;
+
+    fn buffer_text(term: &Terminal<TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let area = buf.area;
+        (0..area.height)
+            .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_genre_picker_scrolls_to_apply_button_with_25_genres() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let genres = (1..=25)
+                .map(|i| (format!("Genre{i:02}"), i))
+                .collect();
+            let mut picker = GenrePicker::new(genres);
+            picker.selected = 25; // Apply Filter button
+            app.genre_picker = Some(picker);
+
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| super::render(f, &mut app)).unwrap();
+            let text = buffer_text(&term);
+            assert!(
+                text.contains("Apply Filter"),
+                "genre picker must scroll to Apply Filter button, got:\n{text}"
+            );
+            assert!(
+                text.contains("Esc: Close"),
+                "genre picker footer must not clip 'Esc: Close', got:\n{text}"
+            );
+        }
+    }
 }

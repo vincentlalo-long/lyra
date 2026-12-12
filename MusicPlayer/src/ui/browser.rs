@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame,
 };
 use unicode_width::UnicodeWidthStr;
@@ -426,7 +426,8 @@ fn render_browser_modal(
                     Span::styled("[+ Create New Album & Move Here...]", new_style),
                 ])));
 
-                frame.render_widget(List::new(list_items), inner);
+                let mut state = ListState::default().with_selected(Some(*selected_idx));
+                frame.render_stateful_widget(List::new(list_items), inner, &mut state);
             }
         }
         BrowserActionModal::SetCover { target_file, picker } => {
@@ -470,12 +471,13 @@ fn render_browser_modal(
                 let is_sel = picker.selected == idx;
                 let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let prefix = if is_sel { "▶ " } else { "  " };
-                let (icon, style) = if p.is_dir() {
-                    ("󰉋 ", Style::default().fg(theme.info))
-                } else if is_sel {
-                    ("󰋩 ", Style::default().fg(theme.warning).bg(theme.selected_bg).add_modifier(Modifier::BOLD))
+                let icon = if p.is_dir() { "󰉋 " } else { "󰋩 " };
+                let style = if is_sel {
+                    Style::default().fg(theme.warning).bg(theme.selected_bg).add_modifier(Modifier::BOLD)
+                } else if p.is_dir() {
+                    Style::default().fg(theme.info)
                 } else {
-                    ("󰋩 ", Style::default().fg(theme.text))
+                    Style::default().fg(theme.text)
                 };
                 let label_width = (inner.width as usize).saturating_sub(4);
                 let line = fit_width(
@@ -484,7 +486,13 @@ fn render_browser_modal(
                 );
                 list_items.push(ListItem::new(Line::from(Span::styled(line, style))));
             }
-            frame.render_widget(List::new(list_items), inner);
+            let sel = if picker.entries.is_empty() {
+                None
+            } else {
+                Some(picker.selected + 1)
+            };
+            let mut state = ListState::default().with_selected(sel);
+            frame.render_stateful_widget(List::new(list_items), inner, &mut state);
         }
     }
 }
