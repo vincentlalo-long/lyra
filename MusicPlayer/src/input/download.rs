@@ -70,6 +70,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                             app.download.form_title.clone(),
                             Some(q),
                             Some("all".to_string()),
+                            app.download.form_seq,
                         );
                     }
                     app.download.cover_picker_input_active = false;
@@ -336,6 +337,8 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
         match event.code {
             KeyCode::Esc => {
                 app.download.show_metadata_form = false;
+                app.download.crop_staging = false;
+                app.download.next_form_seq();
             }
             KeyCode::Tab | KeyCode::Down => {
                 // On the Lyrics row with available languages, Up/Down cycle
@@ -499,7 +502,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                         match fallback_url {
                             Some(url) => {
                                 app.download.crop_staging = true;
-                                app.downloader.stage_image_for_crop(url);
+                                app.downloader.stage_image_for_crop(url, app.download.form_seq);
                                 app.set_toast("Downloading image for crop editor...".to_string());
                             }
                             None => {
@@ -547,6 +550,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
     if app.download.is_downloading {
         if event.code == KeyCode::Esc || (event.modifiers.contains(KeyModifiers::CONTROL) && event.code == KeyCode::Char('c')) {
             app.downloader.cancel();
+            app.download.next_download_seq();
             app.download.is_downloading = false;
             app.download.last_error = Some("Download cancelled by user.".to_string());
             return true;
@@ -737,7 +741,7 @@ fn cycle_cover_source(app: &mut App) {
     app.download.is_cover_loading = true;
     let artist = app.download.form_artist.clone();
     let title = app.download.form_title.clone();
-    app.downloader.fetch_covers_query(artist, title, None, Some(next.to_string()));
+    app.downloader.fetch_covers_query(artist, title, None, Some(next.to_string()), app.download.form_seq);
     app.set_toast(format!("Cover source: {next} (searching...)"));
 }
 

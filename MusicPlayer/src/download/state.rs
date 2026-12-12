@@ -127,6 +127,11 @@ pub struct DownloadState {
     /// Last time a real progress event arrived (or the download started).
     /// Drives the fake crawl so the bar never looks frozen at 0%.
     last_progress_at: Instant,
+
+    // Monotonic sequence IDs to drop stale async worker events
+    pub search_seq: u64,
+    pub form_seq: u64,
+    pub download_seq: u64,
 }
 
 /// Fake crawl speed (%/s) while no real progress arrives, and the cap it
@@ -210,7 +215,26 @@ impl DownloadState {
             last_error: None,
             last_completed: None,
             last_progress_at: Instant::now(),
+
+            search_seq: 0,
+            form_seq: 0,
+            download_seq: 0,
         }
+    }
+
+    pub fn next_search_seq(&mut self) -> u64 {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.search_seq
+    }
+
+    pub fn next_form_seq(&mut self) -> u64 {
+        self.form_seq = self.form_seq.wrapping_add(1);
+        self.form_seq
+    }
+
+    pub fn next_download_seq(&mut self) -> u64 {
+        self.download_seq = self.download_seq.wrapping_add(1);
+        self.download_seq
     }
 
     /// Mutable text of a typeable form field (0: Title, 1: Artist,

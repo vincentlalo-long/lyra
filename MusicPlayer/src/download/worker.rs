@@ -16,7 +16,6 @@ use super::events::{CoverCandidate, DownloadEvent, DownloadRequest, SearchItem};
 #[derive(Deserialize)]
 struct RawSearchResult {
     items: Option<Vec<SearchItem>>,
-    message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +40,6 @@ struct RawInfoData {
 #[derive(Deserialize)]
 struct RawInfoResult {
     data: Option<RawInfoData>,
-    message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +139,17 @@ fn format_python_error(stderr: &str, default_msg: &str) -> String {
     }
 }
 
+pub(crate) fn extract_json_error(stdout: &str, stderr: &str, default_msg: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+        if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+            if !msg.trim().is_empty() {
+                return msg.trim().to_string();
+            }
+        }
+    }
+    format_python_error(stderr, default_msg)
+}
+
 fn format_spawn_error(action: &str, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
         "Python 3 ('python3') not found on system. Please install python3.".to_string()
@@ -172,20 +181,47 @@ impl Downloader {
     }
 
     pub fn cancel(&self) {
-        if let Ok(mut lock) = self.child_pids.lock() {
-            for pid in lock.drain(..) {
-                #[cfg(unix)]
-                {
-                    // TERM the process group first (yt-dlp spawns ffmpeg
-                    // children), then the pid itself, then KILL as fallback.
-                    let _ = Command::new("kill")
-                        .args(["-TERM", &format!("-{pid}")])
-                        .status();
-                    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-                }
+        let pids: Vec<u32> = if let Ok(mut lock) = self.child_pids.lock() {
+            lock.drain(..).collect()
+        } else {
+            return;
+        };
+        if pids.is_empty() {
+            return;
+        }
+        #[cfg(unix)]
+        thread::spawn(move || {
+            for &pid in &pids {
+                // TERM the process group first (yt-dlp spawns ffmpeg
+                // children), then the pid itself.
+                let _ = Command::new("kill")
+                    .args(["-TERM", &format!("-{pid}")])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
             }
+            thread::sleep(std::time::Duration::from_millis(200));
+            for &pid in &pids {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &format!("-{pid}")])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        });
+        #[cfg(not(unix))]
+        {
+            let _ = pids;
         }
     }
 
@@ -264,17 +300,18 @@ impl Downloader {
         PathBuf::from("main.py")
     }
 
-    pub fn search(&self, query: String) {
-        self.search_with_limit(query, 15, "auto".to_string());
+    pub fn search(&self, query: String, seq: u64) {
+        self.search_with_limit(query, 15, "auto".to_string(), seq);
     }
 
-    pub fn search_with_limit(&self, query: String, limit: usize, source: String) {
+    pub fn search_with_limit(&self, query: String, limit: usize, source: String, seq: u64) {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::Error(
-                "Too many background requests; please wait a moment.".to_string(),
-            ));
+            let _ = sender.send(DownloadEvent::Error {
+                seq: None,
+                message: "Too many background requests; please wait a moment.".to_string(),
+            });
             return;
         };
         let _ = sender.send(DownloadEvent::Searching);
@@ -299,16 +336,22 @@ impl Downloader {
                     let text = String::from_utf8_lossy(&out.stdout);
                     if let Ok(res) = serde_json::from_str::<RawSearchResult>(text.trim()) {
                         if let Some(items) = res.items {
-                            let _ = sender.send(DownloadEvent::SearchResults(items));
+                            let _ = sender.send(DownloadEvent::SearchResults { seq, items });
                             return;
                         }
                     }
                     let err = String::from_utf8_lossy(&out.stderr);
-                    let msg = format_python_error(&err, "No search results found.");
-                    let _ = sender.send(DownloadEvent::Error(msg));
+                    let msg = extract_json_error(&text, &err, "No search results found.");
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: None,
+                        message: msg,
+                    });
                 }
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error(format_spawn_error("run search", &e)));
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: None,
+                        message: format_spawn_error("run search", &e),
+                    });
                 }
             }
         });
@@ -325,13 +368,15 @@ impl Downloader {
         source: String,
         cover_url: String,
         year: String,
+        seq: u64,
     ) {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::Error(
-                "Too many background requests; please wait a moment.".to_string(),
-            ));
+            let _ = sender.send(DownloadEvent::Error {
+                seq: None,
+                message: "Too many background requests; please wait a moment.".to_string(),
+            });
             return;
         };
         let _ = sender.send(DownloadEvent::Searching);
@@ -367,6 +412,7 @@ impl Downloader {
                     if let Ok(res) = serde_json::from_str::<RawInfoResult>(text.trim()) {
                         if let Some(data) = res.data {
                             let _ = sender.send(DownloadEvent::InfoLoaded {
+                                seq,
                                 url: data.url,
                                 title: data.title,
                                 artist: data.artist,
@@ -381,23 +427,30 @@ impl Downloader {
                         }
                     }
                     let err = String::from_utf8_lossy(&out.stderr);
-                    let msg = format_python_error(&err, "No downloadable match found.");
-                    let _ = sender.send(DownloadEvent::Error(msg));
+                    let msg = extract_json_error(&text, &err, "No downloadable match found.");
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: None,
+                        message: msg,
+                    });
                 }
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error(format_spawn_error("resolve track", &e)));
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: None,
+                        message: format_spawn_error("resolve track", &e),
+                    });
                 }
             }
         });
     }
 
-    pub fn fetch_info(&self, url: String) {
+    pub fn fetch_info(&self, url: String, seq: u64) {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::Error(
-                "Too many background requests; please wait a moment.".to_string(),
-            ));
+            let _ = sender.send(DownloadEvent::Error {
+                seq: None,
+                message: "Too many background requests; please wait a moment.".to_string(),
+            });
             return;
         };
 
@@ -418,6 +471,7 @@ impl Downloader {
                     if let Ok(res) = serde_json::from_str::<RawInfoResult>(text.trim()) {
                         if let Some(data) = res.data {
                             let _ = sender.send(DownloadEvent::InfoLoaded {
+                                seq,
                                 url: data.url,
                                 title: data.title,
                                 artist: data.artist,
@@ -432,11 +486,17 @@ impl Downloader {
                         }
                     }
                     let err = String::from_utf8_lossy(&out.stderr);
-                    let msg = format_python_error(&err, "Failed to parse video info");
-                    let _ = sender.send(DownloadEvent::Error(msg));
+                    let msg = extract_json_error(&text, &err, "Failed to parse video info");
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: None,
+                        message: msg,
+                    });
                 }
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error(format_spawn_error("fetch info", &e)));
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: None,
+                        message: format_spawn_error("fetch info", &e),
+                    });
                 }
             }
         });
@@ -452,6 +512,7 @@ impl Downloader {
         title: String,
         album: String,
         duration: u64,
+        seq: u64,
     ) {
         let sender = self.sender.clone();
         let script = Self::find_script();
@@ -485,6 +546,7 @@ impl Downloader {
                     let text = String::from_utf8_lossy(&out.stdout);
                     if let Ok(probe) = serde_json::from_str::<RawLyricsProbe>(text.trim()) {
                         let _ = sender.send(DownloadEvent::LyricsProbe {
+                            seq,
                             source: probe.source,
                             has_manual: probe.has_manual,
                             has_auto: probe.has_auto,
@@ -498,12 +560,16 @@ impl Downloader {
     }
 
     /// Downloads a remote cover image into the local disk cache so the
-    /// crop editor can work on it. Emits `ImageStaged` on success,
-    /// stays silent on failure (caller keeps its toast).
-    pub fn stage_image_for_crop(&self, url: String) {
+    /// crop editor can work on it. Emits `ImageStaged` on success or
+    /// `ImageStageFailed` on failure so `crop_staging` never gets stuck.
+    pub fn stage_image_for_crop(&self, url: String, seq: u64) {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
+            let _ = sender.send(DownloadEvent::ImageStageFailed {
+                seq,
+                message: "Too many background requests; please wait a moment.".to_string(),
+            });
             return;
         };
 
@@ -518,14 +584,26 @@ impl Downloader {
                 .arg("--json")
                 .output();
 
-            if let Ok(out) = output {
-                let text = String::from_utf8_lossy(&out.stdout);
-                if let Ok(staged) = serde_json::from_str::<RawStaged>(text.trim()) {
-                    if let Some(path) = staged.path {
-                        if std::path::Path::new(&path).is_file() {
-                            let _ = sender.send(DownloadEvent::ImageStaged { path });
+            match output {
+                Ok(out) => {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    if let Ok(staged) = serde_json::from_str::<RawStaged>(text.trim()) {
+                        if let Some(path) = staged.path {
+                            if std::path::Path::new(&path).is_file() {
+                                let _ = sender.send(DownloadEvent::ImageStaged { seq, path });
+                                return;
+                            }
                         }
                     }
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    let msg = extract_json_error(&text, &err, "Failed to stage image for crop.");
+                    let _ = sender.send(DownloadEvent::ImageStageFailed { seq, message: msg });
+                }
+                Err(e) => {
+                    let _ = sender.send(DownloadEvent::ImageStageFailed {
+                        seq,
+                        message: format_spawn_error("stage image", &e),
+                    });
                 }
             }
         });
@@ -537,11 +615,15 @@ impl Downloader {
         title: String,
         query: Option<String>,
         source: Option<String>,
+        seq: u64,
     ) {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let Some(_permit) = self.try_aux_task() else {
-            let _ = sender.send(DownloadEvent::CoverResults(Vec::new()));
+            let _ = sender.send(DownloadEvent::CoverResults {
+                seq,
+                items: Vec::new(),
+            });
             return;
         };
         let _ = sender.send(DownloadEvent::CoverLoading);
@@ -576,19 +658,25 @@ impl Downloader {
                     let text = String::from_utf8_lossy(&out.stdout);
                     if let Ok(res) = serde_json::from_str::<RawCoverResult>(text.trim()) {
                         let items = res.items.unwrap_or_default();
-                        let _ = sender.send(DownloadEvent::CoverResults(items));
+                        let _ = sender.send(DownloadEvent::CoverResults { seq, items });
                         return;
                     }
-                    let _ = sender.send(DownloadEvent::CoverResults(Vec::new()));
+                    let _ = sender.send(DownloadEvent::CoverResults {
+                        seq,
+                        items: Vec::new(),
+                    });
                 }
                 Err(_) => {
-                    let _ = sender.send(DownloadEvent::CoverResults(Vec::new()));
+                    let _ = sender.send(DownloadEvent::CoverResults {
+                        seq,
+                        items: Vec::new(),
+                    });
                 }
             }
         });
     }
 
-    pub fn start_download(&self, req: DownloadRequest) {
+    pub fn start_download(&self, req: DownloadRequest, seq: u64) {
         let sender = self.sender.clone();
         let script = Self::find_script();
         let child_pids_clone = Arc::clone(&self.child_pids);
@@ -606,7 +694,8 @@ impl Downloader {
                 .arg(&req.cover_mode)
                 .arg("--cover-source")
                 .arg(req.cover_source.clone())
-                .arg("--title")                .arg(&req.title)
+                .arg("--title")
+                .arg(&req.title)
                 .arg("--name")
                 .arg(format!("{} - {}", req.artist, req.title))
                 .arg("--singer")
@@ -650,10 +739,19 @@ impl Downloader {
                 }
             }
 
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = sender.send(DownloadEvent::Error(format_spawn_error("start download process", &e)));
+                    let _ = sender.send(DownloadEvent::Error {
+                        seq: Some(seq),
+                        message: format_spawn_error("start download process", &e),
+                    });
                     return;
                 }
             };
@@ -687,6 +785,7 @@ impl Downloader {
                             match ev.event_type.as_str() {
                                 "progress" => {
                                     let _ = sender.send(DownloadEvent::Progress {
+                                        seq,
                                         percent: ev.percent.unwrap_or(0.0),
                                         speed: ev.speed.unwrap_or_default(),
                                         eta: ev.eta.unwrap_or_default(),
@@ -695,12 +794,13 @@ impl Downloader {
                                 }
                                 "status" => {
                                     if let Some(st) = ev.stage {
-                                        let _ = sender.send(DownloadEvent::Status(st));
+                                        let _ = sender.send(DownloadEvent::Status { seq, stage: st });
                                     }
                                 }
                                 "done" => {
                                     completed = true;
                                     let _ = sender.send(DownloadEvent::Completed {
+                                        seq,
                                         title: ev.title.unwrap_or_else(|| req.title.clone()),
                                         artist: ev.artist.unwrap_or_else(|| req.artist.clone()),
                                         mp3_path: ev.mp3_path.unwrap_or_default(),
@@ -711,9 +811,10 @@ impl Downloader {
                                 }
                                 "error" => {
                                     error_emitted = true;
-                                    let _ = sender.send(DownloadEvent::Error(
-                                        ev.message.unwrap_or_else(|| "Unknown error occurred".into()),
-                                    ));
+                                    let _ = sender.send(DownloadEvent::Error {
+                                        seq: Some(seq),
+                                        message: ev.message.unwrap_or_else(|| "Unknown error occurred".into()),
+                                    });
                                 }
                                 _ => {}
                             }
@@ -761,7 +862,10 @@ impl Downloader {
                     }
                 }
 
-                let _ = sender.send(DownloadEvent::Error(err_msg));
+                let _ = sender.send(DownloadEvent::Error {
+                    seq: Some(seq),
+                    message: err_msg,
+                });
             }
         });
     }
@@ -796,14 +900,14 @@ mod tests {
             no_lyrics: false,
             no_auto_lyrics: false,
             lyrics_lang: None,
-        });
+        }, 1);
 
         let start = std::time::Instant::now();
         let mut got_error = false;
         while start.elapsed() < std::time::Duration::from_secs(10) {
             if let Ok(event) = downloader.receiver.recv_timeout(std::time::Duration::from_millis(500)) {
-                if let DownloadEvent::Error(msg) = event {
-                    assert!(!msg.is_empty(), "Error message should not be empty");
+                if let DownloadEvent::Error { message, .. } = event {
+                    assert!(!message.is_empty(), "Error message should not be empty");
                     got_error = true;
                     break;
                 }
@@ -824,6 +928,13 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_json_error_prefers_stdout_json_message() {
+        let stdout = r#"{"type": "error", "message": "Spotify search is not configured."}"#;
+        let msg = extract_json_error(stdout, "", "No search results found.");
+        assert_eq!(msg, "Spotify search is not configured.");
+    }
+
+    #[test]
     fn test_downloader_cancel() {
         let downloader = Downloader::new();
         downloader.start_download(DownloadRequest {
@@ -841,7 +952,7 @@ mod tests {
             no_lyrics: false,
             no_auto_lyrics: false,
             lyrics_lang: None,
-        });
+        }, 1);
 
         // Give it 150ms to spawn child process
         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -851,7 +962,7 @@ mod tests {
         let mut finished = false;
         while start.elapsed() < std::time::Duration::from_secs(5) {
             if let Ok(event) = downloader.receiver.recv_timeout(std::time::Duration::from_millis(500)) {
-                if let DownloadEvent::Error(_) = event {
+                if let DownloadEvent::Error { .. } = event {
                     finished = true;
                     break;
                 }
