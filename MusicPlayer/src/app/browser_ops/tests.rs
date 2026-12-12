@@ -160,3 +160,179 @@ fn test_browser_set_current_as_music_folder() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_embed_track_cover_replaces_old_apic_and_invalidates_kitty() {
+    use id3::TagLike;
+    let dir = std::env::temp_dir().join(format!("lyra_cover_rep_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let mp3 = dir.join("song.mp3");
+    let _ = std::fs::write(&mp3, b"");
+    let img1 = dir.join("old.png");
+    let img2 = dir.join("new.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&img1)
+        .unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 10, 10]))
+        .save(&img2)
+        .unwrap();
+
+    // Seed an unrelated APIC frame (different picture_type/description) to verify full removal.
+    let mut seed = id3::Tag::new();
+    seed.add_frame(id3::frame::Picture {
+        mime_type: "image/jpeg".to_string(),
+        picture_type: id3::frame::PictureType::Other,
+        description: "legacy".to_string(),
+        data: vec![1, 2, 3],
+    });
+    seed.write_to_path(&mp3, id3::Version::Id3v24).unwrap();
+
+    if let Ok(mut app) = App::new(&dir) {
+        app.current_playing_path = Some(mp3.clone());
+        app.embed_track_cover(&mp3, &img1);
+        app.last_kitty_rendered = Some((Some(mp3.clone()), ratatui::layout::Rect::new(0, 0, 10, 10)));
+        app.embed_track_cover(&mp3, &img2);
+
+        let tag = id3::Tag::read_from_path(&mp3).unwrap();
+        let pics: Vec<_> = tag.pictures().collect();
+        assert_eq!(pics.len(), 1, "old APIC frame must be removed");
+        assert_eq!(pics[0].data, std::fs::read(&img2).unwrap());
+        assert!(
+            app.last_kitty_rendered.is_none(),
+            "Kitty cache must invalidate on cover update"
+        );
+        assert!(
+            !dir.join("cover.jpg").exists(),
+            "must not dump raw PNG bytes into cover.jpg"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_set_cover_left_arrow_goes_parent() {
+    let base = std::env::temp_dir().join(format!("lyra_setcov_left_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let sub = base.join("sub");
+    let _ = std::fs::create_dir_all(&sub);
+    let mp3 = sub.join("song.mp3");
+    let _ = std::fs::write(&mp3, b"");
+
+    if let Ok(mut app) = App::new(&sub) {
+        app.view_mode = crate::app::ViewMode::Browser;
+        app.browser_modal = Some(BrowserActionModal::SetCover {
+            target_file: mp3,
+            picker: crate::browser::FileBrowser::for_images(&sub),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        match &app.browser_modal {
+            Some(BrowserActionModal::SetCover { picker, .. }) => {
+                assert_eq!(picker.current_dir, std::fs::canonicalize(&base).unwrap());
+            }
+            _ => panic!("SetCover modal must stay open"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_edit_track_rename_blocks_traversal_overwrite_and_renames_lrc() {
+    let dir = std::env::temp_dir().join(format!("lyra_edit_safe_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let mp3 = dir.join("old.mp3");
+    let lrc = dir.join("old.lrc");
+    let existing = dir.join("taken.mp3");
+    let _ = std::fs::write(&mp3, b"audio1");
+    let _ = std::fs::write(&lrc, b"[00:01.00] lyric");
+    let _ = std::fs::write(&existing, b"audio2");
+
+    if let Ok(mut app) = App::new(&dir) {
+        app.view_mode = crate::app::ViewMode::Browser;
+        // 1. Path traversal rejected
+        app.browser_modal = Some(BrowserActionModal::EditTrack {
+            target_file: mp3.clone(),
+            field_idx: 3,
+            title: "T".into(),
+            artist: "A".into(),
+            album: "Alb".into(),
+            file_name: "../escape.mp3".into(),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(mp3.exists());
+        assert_eq!(
+            app.toast_text(),
+            Some("Invalid file name (path separators not allowed)")
+        );
+
+        // 2. Overwriting existing file rejected
+        app.browser_modal = Some(BrowserActionModal::EditTrack {
+            target_file: mp3.clone(),
+            field_idx: 3,
+            title: "T".into(),
+            artist: "A".into(),
+            album: "Alb".into(),
+            file_name: "taken.mp3".into(),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(mp3.exists());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"audio2");
+        assert_eq!(app.toast_text(), Some("Target file already exists"));
+
+        // 3. Valid Vietnamese rename also moves .lrc
+        app.browser_modal = Some(BrowserActionModal::EditTrack {
+            target_file: mp3.clone(),
+            field_idx: 3,
+            title: "Lạc Trôi".into(),
+            artist: "Sơn Tùng".into(),
+            album: "Single".into(),
+            file_name: "Sơn Tùng - Lạc Trôi".into(),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(dir.join("Sơn Tùng - Lạc Trôi.mp3").exists());
+        assert!(dir.join("Sơn Tùng - Lạc Trôi.lrc").exists());
+        assert!(!lrc.exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_edit_track_rename_without_lrc_succeeds_and_rejects_backslash() {
+    let dir = std::env::temp_dir().join(format!("lyra_edit_nolrc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let mp3 = dir.join("plain.mp3");
+    let _ = std::fs::write(&mp3, b"audio_plain");
+
+    if let Ok(mut app) = App::new(&dir) {
+        app.view_mode = crate::app::ViewMode::Browser;
+
+        // Backslash separator rejected
+        app.browser_modal = Some(BrowserActionModal::EditTrack {
+            target_file: mp3.clone(),
+            field_idx: 3,
+            title: "T".into(),
+            artist: "A".into(),
+            album: "Alb".into(),
+            file_name: "sub\\name.mp3".into(),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(mp3.exists());
+
+        // Valid rename without companion .lrc succeeds cleanly
+        app.browser_modal = Some(BrowserActionModal::EditTrack {
+            target_file: mp3.clone(),
+            field_idx: 3,
+            title: "Renamed".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            file_name: "renamed_plain".into(),
+        });
+        app.handle_browser_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(dir.join("renamed_plain.mp3").exists());
+        assert!(!mp3.exists());
+        assert!(!dir.join("renamed_plain.lrc").exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
