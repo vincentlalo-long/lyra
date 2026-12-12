@@ -662,33 +662,47 @@ impl App {
 
     /// Get the currently selected song path from the active view (Playlist/Queue/Browser).
     /// Falls back to None if no selection.
-    #[cfg(feature = "download")]
+    #[cfg(any(feature = "download", test))]
     pub fn get_selected_path(&mut self) -> Option<PathBuf> {
         match self.view_mode {
             ViewMode::Playlist => {
                 #[cfg(feature = "genre")]
-                {
-                    let filtered = self.playlist.filtered_indices(&self.search_query, &self.genre_filters, &mut self.genre_db);
-                    filtered.get(self.playlist.selected).and_then(|&i| {
-                        self.playlist.songs.get(i).cloned()
-                    })
-                }
+                let filtered = self.visible_playlist_indices();
                 #[cfg(not(feature = "genre"))]
-                {
-                    let filtered = self.playlist.filtered_indices(&self.search_query);
-                    filtered.get(self.playlist.selected).and_then(|&i| {
-                        self.playlist.songs.get(i).cloned()
-                    })
-                }
+                let filtered = self.playlist.filtered_indices(&self.search_query);
+                pick_filtered(&filtered, self.playlist.selected)
+                    .and_then(|i| self.playlist.songs.get(i).cloned())
             }
             ViewMode::Queue => self.queue.items.get(self.queue.selected).cloned(),
             ViewMode::Browser => {
                 let filtered = self.browser.filtered_indices(&self.search_query);
-                filtered.get(self.browser.selected).and_then(|&i| {
-                    self.browser.entries.get(i).cloned()
-                })
+                pick_filtered(&filtered, self.browser.selected)
+                    .and_then(|i| self.browser.entries.get(i).cloned())
             }
             _ => None,
+        }
+    }
+
+    /// Keep `playlist.selected` / `browser.selected` on a matching row whenever
+    /// `search_query` changes in search mode.
+    pub fn snap_selection_to_filter(&mut self) {
+        match self.view_mode {
+            ViewMode::Playlist => {
+                #[cfg(feature = "genre")]
+                let filtered = self.visible_playlist_indices();
+                #[cfg(not(feature = "genre"))]
+                let filtered = self.playlist.filtered_indices(&self.search_query);
+                if let Some(idx) = pick_filtered(&filtered, self.playlist.selected) {
+                    self.playlist.selected = idx;
+                }
+            }
+            ViewMode::Browser => {
+                let filtered = self.browser.filtered_indices(&self.search_query);
+                if let Some(idx) = pick_filtered(&filtered, self.browser.selected) {
+                    self.browser.selected = idx;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -764,6 +778,15 @@ impl App {
                 self.set_toast(format!("Scan complete: {count} songs found. Choose action:"));
             }
         }
+    }
+}
+
+/// Returns `selected` if it belongs to `filtered`, otherwise the first filtered index.
+fn pick_filtered(filtered: &[usize], selected: usize) -> Option<usize> {
+    if filtered.contains(&selected) {
+        Some(selected)
+    } else {
+        filtered.first().copied()
     }
 }
 
@@ -1256,6 +1279,52 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].artist, "Sơn Tùng M-TP");
         assert!(items[0].synced);
+    }
+
+    #[test]
+    fn test_get_selected_path_and_search_snap_under_filter() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let s0 = temp_dir.join("Alpha.mp3");
+            let s1 = temp_dir.join("Beta.mp3");
+            let s2 = temp_dir.join("Gamma.mp3");
+            app.playlist.set_songs(vec![s0.clone(), s1.clone(), s2.clone()]);
+            app.playlist.selected = 0;
+
+            // Filter to "gamma": selected (0) is not in filtered ([2])
+            app.search_query = "gamma".into();
+            app.snap_selection_to_filter();
+            assert_eq!(app.playlist.selected, 2);
+            assert_eq!(app.get_selected_path(), Some(s2));
+        }
+    }
+
+    #[test]
+    fn test_pending_replace_enter_on_directory_navigates_into_subdir() {
+        let base = std::env::temp_dir().join(format!("lyra_replace_dir_{}", std::process::id()));
+        let sub = base.join("Album1");
+        let _ = std::fs::create_dir_all(&sub);
+        let song = sub.join("Track.mp3");
+        let _ = std::fs::write(&song, b"mp3");
+
+        if let Ok(mut app) = App::new(&base) {
+            app.queue.clear();
+            app.queue.enqueue_back(base.join("Old.mp3"));
+            app.queue.selected = 0;
+            app.view_mode = ViewMode::Queue;
+            app.begin_replace();
+            assert_eq!(app.view_mode, ViewMode::Browser);
+            assert_eq!(app.pending_replace, Some(0));
+
+            // Select the Album1 directory entry and press Enter
+            let canon_sub = std::fs::canonicalize(&sub).unwrap();
+            let dir_idx = app.browser.entries.iter().position(|p| p == &canon_sub).unwrap();
+            app.browser.selected = dir_idx;
+            app.on_enter();
+            assert_eq!(app.browser.current_dir, canon_sub);
+            assert_eq!(app.pending_replace, Some(0), "still replacing after opening album folder");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

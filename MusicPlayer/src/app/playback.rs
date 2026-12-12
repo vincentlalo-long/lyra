@@ -329,8 +329,14 @@ impl App {
             }
             ViewMode::Queue => self.play_queue_selected(),
             ViewMode::Browser => {
-                // Queue-replace flow (`e`): Enter picks the replacement.
-                if self.pending_replace.is_some() {
+                // Queue-replace flow (`e`): Enter picks the replacement, unless
+                // the cursor is on a directory (let the user browse into albums).
+                let is_dir = self
+                    .browser
+                    .entries
+                    .get(self.browser.selected)
+                    .is_some_and(|p| p.is_dir());
+                if self.pending_replace.is_some() && !is_dir {
                     self.confirm_replace();
                 } else if let Some(selected_entry) = self.browser.enter() {
                     let ext = selected_entry

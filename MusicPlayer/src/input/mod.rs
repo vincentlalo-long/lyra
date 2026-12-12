@@ -427,9 +427,11 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
             match event.code {
                 KeyCode::Char('u') | KeyCode::Char('U') => {
                     app.search_query.clear();
+                    app.snap_selection_to_filter();
                 }
                 KeyCode::Char('w') | KeyCode::Char('W') => {
                     delete_last_word(&mut app.search_query);
+                    app.snap_selection_to_filter();
                 }
                 KeyCode::Char('c') | KeyCode::Char('C') => {
                     app.is_searching = false;
@@ -454,6 +456,7 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
             }
             KeyCode::Backspace => {
                 app.search_query.pop();
+                app.snap_selection_to_filter();
             }
             KeyCode::Up => app.previous(),
             KeyCode::Down => app.next(),
@@ -461,6 +464,7 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
             KeyCode::PageDown => app.page_down(),
             KeyCode::Char(c) => {
                 app.search_query.push(c);
+                app.snap_selection_to_filter();
             }
             _ => {}
         }
@@ -1022,6 +1026,36 @@ mod tests {
             let cont_ctrl_c = handle_key(&mut app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
             assert!(cont_ctrl_c, "Ctrl+C inside modal must close modal, not quit app");
             assert!(app.playlist_io_modal.is_none());
+        }
+    }
+
+    #[test]
+    fn test_search_typing_snaps_selection() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let s0 = temp_dir.join("Alpha.mp3");
+            let s1 = temp_dir.join("Beta.mp3");
+            let s2 = temp_dir.join("Gamma.mp3");
+            app.playlist.set_songs(vec![s0.clone(), s1, s2.clone()]);
+            app.playlist.selected = 0;
+
+            handle_key(&mut app, KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+            for c in "gamma".chars() {
+                handle_key(&mut app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
+            assert_eq!(app.playlist.selected, 2);
+
+            // Clearing query with Ctrl+U keeps valid selection; typing "alpha" snaps to 0
+            handle_key(&mut app, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            assert_eq!(app.search_query, "");
+            for c in "alpha".chars() {
+                handle_key(&mut app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
+            assert_eq!(app.playlist.selected, 0);
+
+            // Backspace back to "a" keeps 0 (Alpha matches "a")
+            handle_key(&mut app, KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            assert_eq!(app.playlist.selected, 0);
         }
     }
 }
