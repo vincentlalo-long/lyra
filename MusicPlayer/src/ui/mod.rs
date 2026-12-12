@@ -312,6 +312,50 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     }
 }
 
+pub(crate) fn is_any_overlay_modal_open(app: &App) -> bool {
+    if app.show_help
+        || app.browser_modal.is_some()
+        || app.playlist_io_modal.is_some()
+        || app.theme_picker_modal.is_some()
+        || app.lyric_search_modal.is_some()
+        || app.show_plugin_store
+        || app.editing_path_index.is_some()
+        || app.scanner.is_scanning
+        || app.scanner.pending_result.is_some()
+    {
+        return true;
+    }
+    #[cfg(feature = "genre")]
+    if app.genre_picker.is_some() || app.genre_tagger.is_some() {
+        return true;
+    }
+    false
+}
+
+#[cfg(feature = "download")]
+fn is_download_cover_active(app: &App) -> bool {
+    app.download.show_crop_modal
+        || app.download.show_cover_picker_modal
+        || (app.download.show_metadata_form && app.download.cover_preview_art.is_some())
+        || (app.download.show_cover_file_picker && app.download.file_hover_preview.is_some())
+}
+
+pub(crate) fn should_show_kitty_cover(app: &App) -> bool {
+    if is_any_overlay_modal_open(app) {
+        return false;
+    }
+
+    #[cfg(feature = "download")]
+    let in_download_overlay = (app.view_mode == ViewMode::Extensions
+        || app.download.show_metadata_form
+        || app.download.show_dir_picker)
+        && !is_download_cover_active(app);
+    #[cfg(not(feature = "download"))]
+    let in_download_overlay = false;
+
+    !in_download_overlay
+}
+
 pub fn post_render(app: &mut App) -> std::io::Result<()> {
     if !crate::cover::is_kitty_supported() {
         return Ok(());
@@ -322,23 +366,7 @@ pub fn post_render(app: &mut App) -> std::io::Result<()> {
     // Cover art lives either in:
     // 1. Cover Art Picker modal or Metadata review form in download view (using app.download.cover_preview_art)
     // 2. Playlist/Queue/Browser split view (using app.cover)
-    #[cfg(feature = "download")]
-    let is_download_cover_active = app.download.show_cover_picker_modal
-        || (app.download.show_metadata_form && app.download.cover_preview_art.is_some())
-        || (app.download.show_cover_file_picker && app.download.file_hover_preview.is_some());
-
-    #[cfg(feature = "download")]
-    let in_download_overlay = (app.view_mode == ViewMode::Extensions
-        || app.download.show_metadata_form
-        || app.download.show_dir_picker)
-        && !is_download_cover_active;
-    #[cfg(not(feature = "download"))]
-    let in_download_overlay = false;
-
-    let cover_visible = !in_download_overlay
-        && !app.scanner.is_scanning
-        && app.scanner.pending_result.is_none();
-    if !cover_visible {
+    if !should_show_kitty_cover(app) {
         if app.last_kitty_rendered.is_some() {
             crate::cover::clear_kitty_image(&mut stdout)?;
             app.last_kitty_rendered = None;
@@ -360,7 +388,7 @@ pub fn post_render(app: &mut App) -> std::io::Result<()> {
             app.download.file_hover_preview.as_ref(),
             app.download.file_hover_path.clone().map(PathBuf::from),
         )
-    } else if is_download_cover_active {
+    } else if is_download_cover_active(app) {
         (
             app.download.cover_preview_art.as_ref(),
             app.download.cover_preview_path.as_ref().map(PathBuf::from),
@@ -398,4 +426,34 @@ pub fn post_render(app: &mut App) -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::ThemePickerModal;
+
+    #[test]
+    fn test_kitty_cover_hidden_when_modals_open_and_visible_in_crop_modal() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            assert!(should_show_kitty_cover(&app));
+
+            app.show_help = true;
+            assert!(!should_show_kitty_cover(&app));
+            app.show_help = false;
+
+            app.theme_picker_modal = Some(ThemePickerModal { selected_idx: 0, original_theme: "mocha".into() });
+            assert!(!should_show_kitty_cover(&app));
+            app.theme_picker_modal = None;
+
+            #[cfg(feature = "download")]
+            {
+                app.view_mode = ViewMode::Extensions;
+                assert!(!should_show_kitty_cover(&app));
+                app.download.show_crop_modal = true;
+                assert!(should_show_kitty_cover(&app), "crop modal must allow Kitty preview");
+            }
+        }
+    }
 }

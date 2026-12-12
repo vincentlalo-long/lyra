@@ -27,7 +27,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     let h_chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length((screen.width.saturating_sub(4)) / 2),
+            Constraint::Length((screen.width.saturating_sub(popup_w)) / 2),
             Constraint::Length(popup_w),
             Constraint::Min(0),
         ])
@@ -41,7 +41,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     let block = Block::default()
         .title(title)
         .title_bottom(Line::from(vec![
-            Span::styled(" [Enter: Confirm | Esc: Cancel] ", Style::default().fg(app.theme.faint)),
+            Span::styled(" [Tab: Mode | Enter: Confirm | Esc: Cancel] ", Style::default().fg(app.theme.faint)),
         ]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -84,4 +84,40 @@ pub fn render(frame: &mut Frame, app: &App) {
             .style(Style::default().bg(app.theme.selected_bg)),
         popup_area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{backend::TestBackend, Terminal};
+    use crate::app::{App, PlaylistIoModal, PlaylistIoMode};
+
+    #[test]
+    fn test_playlist_io_modal_centered_and_safe_on_tiny_screen() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.playlist_io_modal = Some(PlaylistIoModal {
+                mode: PlaylistIoMode::Export,
+                input: "my.m3u".into(),
+            });
+            // On 80x24, popup_w=60 -> left border must start at col 10, not col 38
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| super::render(f, &app)).unwrap();
+            let buf = term.backend().buffer();
+            let mut border_x = None;
+            for y in 0..24 {
+                for x in 0..80 {
+                    if buf.cell((x, y)).map(|c| c.symbol()) == Some("╭") {
+                        border_x = Some(x);
+                        break;
+                    }
+                }
+                if border_x.is_some() { break; }
+            }
+            assert_eq!(border_x, Some(10));
+
+            // Tiny screen must not panic
+            let mut tiny = Terminal::new(TestBackend::new(30, 12)).unwrap();
+            tiny.draw(|f| super::render(f, &app)).unwrap();
+        }
+    }
 }

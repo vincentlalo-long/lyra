@@ -234,6 +234,171 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
         return true;
     }
 
+    // Playlist import/export modal input handling.
+    if app.playlist_io_modal.is_some() {
+        let has_ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+        let has_alt = event.modifiers.contains(KeyModifiers::ALT);
+        if has_alt {
+            return true;
+        }
+        if has_ctrl {
+            match event.code {
+                KeyCode::Char('c') | KeyCode::Char('C') => {
+                    app.playlist_io_modal = None;
+                }
+                KeyCode::Char('u') | KeyCode::Char('U') => {
+                    if let Some(modal) = &mut app.playlist_io_modal {
+                        modal.input.clear();
+                    }
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') => {
+                    if let Some(modal) = &mut app.playlist_io_modal {
+                        delete_last_word(&mut modal.input);
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if let Some(modal) = &mut app.playlist_io_modal {
+            match event.code {
+                KeyCode::Esc => {
+                    app.playlist_io_modal = None;
+                }
+                KeyCode::Enter => {
+                    let path = PathBuf::from(modal.input.trim());
+                    match modal.mode {
+                        PlaylistIoMode::Import => {
+                            let songs = load_m3u(&path);
+                            if songs.is_empty() {
+                                app.set_toast("Playlist import: no valid tracks found".to_string());
+                            } else {
+                                let n = songs.len();
+                                app.playlist.songs = songs;
+                                app.playlist.selected = 0;
+                                app.set_toast(format!("Playlist imported: {n} tracks"));
+                            }
+                        }
+                        PlaylistIoMode::Export => {
+                            match export_m3u(&app.playlist.songs, &path) {
+                                Ok(n) => app.set_toast(format!("Playlist exported: {} tracks → {}", n, path.display())),
+                                Err(e) => app.set_toast(format!("Playlist export failed: {e}")),
+                            }
+                        }
+                    }
+                    app.playlist_io_modal = None;
+                }
+                KeyCode::Backspace => {
+                    modal.input.pop();
+                }
+                KeyCode::Tab => {
+                    modal.mode = match modal.mode {
+                        PlaylistIoMode::Import => PlaylistIoMode::Export,
+                        PlaylistIoMode::Export => PlaylistIoMode::Import,
+                    };
+                }
+                KeyCode::Char(c) => {
+                    modal.input.push(c);
+                }
+                _ => {}
+            }
+        }
+        return true;
+    }
+
+    // Theme picker modal input handling.
+    if let Some(modal) = &mut app.theme_picker_modal {
+        match event.code {
+            KeyCode::Esc => {
+                // Cancel: restore original theme
+                let original = modal.original_theme.clone();
+                app.set_theme(&original);
+                app.theme_name = original;
+                app.theme_picker_modal = None;
+                return true;
+            }
+            KeyCode::Enter => {
+                // Confirm: save selected theme
+                let themes = crate::theme::Theme::available();
+                if let Some(name) = themes.get(modal.selected_idx) {
+                    app.set_theme(name);
+                    app.theme_name = name.to_string();
+                    let _ = crate::config::Config::save_setting("theme", name);
+                    app.set_toast(format!("Theme: {name}"));
+                }
+                app.theme_picker_modal = None;
+                return true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if modal.selected_idx > 0 {
+                    modal.selected_idx -= 1;
+                }
+                // Preview theme as we navigate
+                let themes = crate::theme::Theme::available();
+                if let Some(name) = themes.get(modal.selected_idx) {
+                    app.set_theme(name);
+                    app.theme_name = name.to_string();
+                }
+                return true;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                let themes = crate::theme::Theme::available();
+                if modal.selected_idx < themes.len() - 1 {
+                    modal.selected_idx += 1;
+                }
+                // Preview theme as we navigate
+                if let Some(name) = themes.get(modal.selected_idx) {
+                    app.set_theme(name);
+                    app.theme_name = name.to_string();
+                }
+                return true;
+            }
+            _ => return true,
+        }
+    }
+
+    // Lyric search modal input handling.
+    if let Some(modal) = &mut app.lyric_search_modal {
+        match event.code {
+            KeyCode::Esc => {
+                app.lyric_search_modal = None;
+                return true;
+            }
+            KeyCode::Enter => {
+                if modal.is_loading {
+                    return true;
+                }
+                // Confirm: download selected lyrics
+                let selected = modal.results.get(modal.selected).cloned();
+                let song_path = modal.song_path.clone();
+                app.lyric_search_modal = None;
+                if let Some(result) = selected {
+                    if let Some(song_path) = song_path {
+                        if let Err(e) = app.download_lyrics(&result, &song_path) {
+                            app.set_toast(format!("Lyrics download failed: {e}"));
+                        } else {
+                            app.set_toast(format!("Lyrics saved for {}", result.title));
+                        }
+                    }
+                }
+                return true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if modal.selected > 0 {
+                    modal.selected -= 1;
+                }
+                return true;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if modal.selected < modal.results.len().saturating_sub(1) {
+                    modal.selected += 1;
+                }
+                return true;
+            }
+            _ => return true,
+        }
+    }
+
     // Dedicated handler for Extensions ViewMode (runs active interactive extension)
     #[cfg(feature = "download")]
     if app.view_mode == ViewMode::Extensions {
@@ -346,149 +511,6 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
     // (e.g. Alt+Z is Unikey toggle, Ctrl+Z, Ctrl+S, etc.)
     if has_ctrl || has_alt {
         return true;
-    }
-
-    // Playlist import/export modal input handling.
-    if let Some(modal) = &mut app.playlist_io_modal {
-        match event.code {
-            KeyCode::Esc => {
-                app.playlist_io_modal = None;
-                return true;
-            }
-            KeyCode::Enter => {
-                let path = PathBuf::from(modal.input.trim());
-                match modal.mode {
-                    PlaylistIoMode::Import => {
-                        let songs = load_m3u(&path);
-                        if songs.is_empty() {
-                            app.set_toast("Playlist import: no valid tracks found".to_string());
-                        } else {
-                            let n = songs.len();
-                            app.playlist.songs = songs;
-                            app.playlist.selected = 0;
-                            app.set_toast(format!("Playlist imported: {n} tracks"));
-                        }
-                    }
-                    PlaylistIoMode::Export => {
-                        match export_m3u(&app.playlist.songs, &path) {
-                            Ok(n) => app.set_toast(format!("Playlist exported: {} tracks → {}", n, path.display())),
-                            Err(e) => app.set_toast(format!("Playlist export failed: {e}")),
-                        }
-                    }
-                }
-                app.playlist_io_modal = None;
-                return true;
-            }
-            KeyCode::Backspace => {
-                modal.input.pop();
-                return true;
-            }
-            KeyCode::Tab => {
-                modal.mode = match modal.mode {
-                    PlaylistIoMode::Import => PlaylistIoMode::Export,
-                    PlaylistIoMode::Export => PlaylistIoMode::Import,
-                };
-                return true;
-            }
-            KeyCode::Char(c) => {
-                modal.input.push(c);
-                return true;
-            }
-            _ => return true,
-        }
-    }
-
-    // Theme picker modal input handling.
-    if let Some(modal) = &mut app.theme_picker_modal {
-        match event.code {
-            KeyCode::Esc => {
-                // Cancel: restore original theme
-                let original = modal.original_theme.clone();
-                app.set_theme(&original);
-                app.theme_name = original;
-                app.theme_picker_modal = None;
-                return true;
-            }
-            KeyCode::Enter => {
-                // Confirm: save selected theme
-                let themes = crate::theme::Theme::available();
-                if let Some(name) = themes.get(modal.selected_idx) {
-                    app.set_theme(name);
-                    app.theme_name = name.to_string();
-                    let _ = crate::config::Config::save_setting("theme", name);
-                    app.set_toast(format!("Theme: {name}"));
-                }
-                app.theme_picker_modal = None;
-                return true;
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                if modal.selected_idx > 0 {
-                    modal.selected_idx -= 1;
-                }
-                // Preview theme as we navigate
-                let themes = crate::theme::Theme::available();
-                if let Some(name) = themes.get(modal.selected_idx) {
-                    app.set_theme(name);
-                    app.theme_name = name.to_string();
-                }
-                return true;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                let themes = crate::theme::Theme::available();
-                if modal.selected_idx < themes.len() - 1 {
-                    modal.selected_idx += 1;
-                }
-                // Preview theme as we navigate
-                if let Some(name) = themes.get(modal.selected_idx) {
-                    app.set_theme(name);
-                    app.theme_name = name.to_string();
-                }
-                return true;
-            }
-            _ => return true,
-        }
-    }
-
-    // Lyric search modal input handling.
-    if let Some(modal) = &mut app.lyric_search_modal {
-        match event.code {
-            KeyCode::Esc => {
-                app.lyric_search_modal = None;
-                return true;
-            }
-            KeyCode::Enter => {
-                if modal.is_loading {
-                    return true;
-                }
-                // Confirm: download selected lyrics
-                let selected = modal.results.get(modal.selected).cloned();
-                let song_path = modal.song_path.clone();
-                app.lyric_search_modal = None;
-                if let Some(result) = selected {
-                    if let Some(song_path) = song_path {
-                        if let Err(e) = app.download_lyrics(&result, &song_path) {
-                            app.set_toast(format!("Lyrics download failed: {e}"));
-                        } else {
-                            app.set_toast(format!("Lyrics saved for {}", result.title));
-                        }
-                    }
-                }
-                return true;
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                if modal.selected > 0 {
-                    modal.selected -= 1;
-                }
-                return true;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if modal.selected < modal.results.len().saturating_sub(1) {
-                    modal.selected += 1;
-                }
-                return true;
-            }
-            _ => return true,
-        }
     }
 
     // Normal Mode
@@ -982,6 +1004,24 @@ mod tests {
                 }
                 _ => panic!("Expected NewAlbum modal to remain active"),
             }
+        }
+    }
+
+    #[test]
+    fn test_playlist_io_modal_accepts_capital_r_and_ctrl_c_cancels_instead_of_quitting() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.playlist_io_modal = Some(PlaylistIoModal {
+                mode: PlaylistIoMode::Export,
+                input: String::new(),
+            });
+            let cont_r = handle_key(&mut app, KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+            assert!(cont_r);
+            assert_eq!(app.playlist_io_modal.as_ref().unwrap().input, "R");
+
+            let cont_ctrl_c = handle_key(&mut app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            assert!(cont_ctrl_c, "Ctrl+C inside modal must close modal, not quit app");
+            assert!(app.playlist_io_modal.is_none());
         }
     }
 }
