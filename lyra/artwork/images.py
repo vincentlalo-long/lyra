@@ -35,7 +35,7 @@ def _fetch_bytes(url: str, timeout: float = 8.0) -> Optional[bytes]:
             if length and int(length) > MAX_BYTES:
                 return None
             data = resp.read(MAX_BYTES + 1)
-            if not data or len(data) > MAX_BYTES + 1:
+            if not data or len(data) > MAX_BYTES:
                 return None
         try:
             with open(cached_path, "wb") as f:
@@ -164,6 +164,11 @@ def prepare_cover_art(
         return False
     source = source.strip()
     if source.startswith(("http://", "https://")):
+        staged = fetch_original(source)
+        if staged:
+            return process_cover_art(
+                staged, output_path, mode=mode, target_size=target_size, focus=focus
+            )
         return download_cover_image(source, output_path, target_size=target_size)
 
     local_path = source[7:] if source.startswith("file://") else source

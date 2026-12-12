@@ -218,6 +218,66 @@ Hello &amp; world
             self.assertTrue(tag_audio_file(mp3b, "T", "A"))
             self.assertNotIn("TCON", ID3(mp3b))
 
+    def test_vtt_to_lrc_rounding_carry(self):
+        from lyra.lyric import _seconds_to_lrc_tag
+        self.assertEqual(_seconds_to_lrc_tag(59.999), "[01:00.00]")
+        self.assertEqual(_seconds_to_lrc_tag(119.996), "[02:00.00]")
+
+    def test_yt_dlp_opts_do_not_pin_android_ios_clients(self):
+        from unittest.mock import patch, MagicMock
+        import lyra.core as core_mod
+
+        captured_opts = []
+        class FakeYDL:
+            def __init__(self, opts):
+                captured_opts.append(opts)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def extract_info(self, url, download=False):
+                return {"id": "abc", "title": "A - B", "uploader": "A", "duration": 100, "entries": []}
+
+        with patch.object(core_mod.yt_dlp, "YoutubeDL", FakeYDL):
+            core_mod.search_youtube("test", limit=1)
+            core_mod.get_video_info("https://youtu.be/abc")
+            core_mod.probe_lyrics("https://youtu.be/abc")
+
+        self.assertEqual(len(captured_opts), 3)
+        for opts in captured_opts:
+            yt_args = (opts.get("extractor_args") or {}).get("youtube") or {}
+            self.assertNotIn("player_client", yt_args)
+
+    def test_process_url_explicit_lyrics_lang_skips_lrclib(self):
+        from unittest.mock import patch
+        import lyra.core as core_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            class FakeYDL:
+                def __init__(self, opts):
+                    self.outtmpl = opts["outtmpl"]
+                    yt_args = (opts.get("extractor_args") or {}).get("youtube") or {}
+                    assert "player_client" not in yt_args
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def extract_info(self, url, download=False):
+                    mp3 = self.outtmpl.replace("%(ext)s", "mp3")
+                    with open(mp3, "wb") as f:
+                        f.write(b"ID3\x03\x00\x00\x00\x00\x00\x00")
+                    return {
+                        "id": "abc", "title": "Artist - Song", "uploader": "Artist",
+                        "duration": 180,
+                        "subtitles": {"vi": [{"ext": "vtt", "url": "mock://vi"}]},
+                    }
+
+            with patch.object(core_mod.yt_dlp, "YoutubeDL", FakeYDL), \
+                 patch.object(core_mod.lrclib, "best_match", side_effect=AssertionError("LRCLIB must not override explicit lyrics_lang")), \
+                 patch.object(core_mod, "fetch_all_vtt", return_value={"vi": "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nXin chao"}), \
+                 patch.object(core_mod, "tag_audio_file", return_value=True):
+                pipe = core_mod.LyraPipeline(output_dir=td, no_cover_search=True, json_mode=True)
+                res = pipe.process_url("https://youtu.be/abc", title="Song", singer="Artist", lyrics_lang="vi")
+                self.assertEqual(res["lyric_lang"], "vi")
+
 
 if __name__ == "__main__":
     unittest.main()

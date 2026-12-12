@@ -246,6 +246,44 @@ class TestImages(unittest.TestCase):
                     self.assertIsNotNone(won)
                     self.assertEqual(calls, ["http://x/1000.jpg", "http://x/600.jpg"])
 
+    def test_fetch_bytes_rejects_oversized_body(self):
+        class FakeResp:
+            headers = {}
+            def read(self, n):
+                return b"x" * n
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"XDG_CACHE_HOME": td}), \
+                 patch.object(images_mod.urllib.request, "urlopen", return_value=FakeResp()):
+                self.assertIsNone(images_mod._fetch_bytes("https://example.com/huge.jpg"))
+
+    def test_prepare_cover_art_remote_respects_blur_pad(self):
+        # Wide 200x100 bright red image: blur_pad darkens/pads top & bottom strips (brightness 0.65),
+        # whereas center_crop keeps pure red (255, 0, 0) at (0, 0).
+        buf = io.BytesIO()
+        Image.new("RGB", (200, 100), color=(250, 0, 0)).save(buf, format="PNG")
+        raw_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "out.jpg")
+            with patch.dict(os.environ, {"XDG_CACHE_HOME": td}), \
+                 patch.object(images_mod, "_fetch_bytes", return_value=raw_bytes):
+                # Write staged file as fetch_original does
+                staged = images_mod.cache_mod.image_path_for_url("https://example.com/wide.png")
+                os.makedirs(os.path.dirname(staged), exist_ok=True)
+                with open(staged, "wb") as f:
+                    f.write(raw_bytes)
+                ok = images_mod.prepare_cover_art(
+                    "https://example.com/wide.png", out_path, mode="blur_pad", target_size=200
+                )
+            self.assertTrue(ok)
+            with Image.open(out_path) as out_img:
+                r, g, b = out_img.getpixel((5, 5))
+                # Top padded band is darkened by 0.65 (~162), not full bright 250
+                self.assertLess(r, 200)
+
 
 class TestCoreContract(unittest.TestCase):
     def test_cover_sources_map(self):

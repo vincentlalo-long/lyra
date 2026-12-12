@@ -32,11 +32,6 @@ def search_youtube(query: str, limit: int = 15) -> List[Dict[str, Any]]:
         "extract_flat": "in_playlist",
         "quiet": True,
         "no_warnings": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "ios", "web"],
-            }
-        },
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         res = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
@@ -68,11 +63,6 @@ def get_video_info(url: str) -> Dict[str, Any]:
         "extract_flat": True,
         "quiet": True,
         "no_warnings": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "ios", "web"],
-            }
-        },
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -105,11 +95,6 @@ def probe_lyrics(url: str) -> Dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "ios", "web"],
-            }
-        },
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False) or {}
@@ -204,11 +189,6 @@ class LyraPipeline:
                 "noplaylist": True,
                 "quiet": True,
                 "no_warnings": True,
-                "extractor_args": {
-                    "youtube": {
-                        "player_client": ["android", "ios", "web"],
-                    }
-                },
                 "progress_hooks": [ydl_progress_hook] if self.json_mode else [],
                 "postprocessors": [
                     {
@@ -253,29 +233,30 @@ class LyraPipeline:
             primary_lang = ""
             lyrics_source_used = ""
             if not no_lyrics:
-                rec = None
-                try:
-                    rec = lrclib.best_match(
-                        artist,
-                        song_title,
-                        album or "",
-                        int(info.get("duration") or 0),
-                    )
-                except Exception as e:
-                    if not self.json_mode:
-                        print(f"Warning: LRCLIB lookup failed: {e}")
+                if not effective_lang:
+                    rec = None
+                    try:
+                        rec = lrclib.best_match(
+                            artist,
+                            song_title,
+                            album or "",
+                            int(info.get("duration") or 0),
+                        )
+                    except Exception as e:
+                        if not self.json_mode:
+                            print(f"Warning: LRCLIB lookup failed: {e}")
 
-                if rec:
-                    # Fill missing metadata from the canonical record.
-                    if not album and rec.get("album"):
-                        album = rec["album"]
-                    synced = lrclib.to_lrc(rec)
-                    if synced:
-                        lrc_map["lrclib"] = synced
-                        primary_lang = "lrclib"
-                        primary_lrc = synced
-                        lyrics_source_used = "lrclib"
-                        self._emit({"type": "status", "stage": "Loaded synced lyrics from LRCLIB..."})
+                    if rec:
+                        # Fill missing metadata from the canonical record.
+                        if not album and rec.get("album"):
+                            album = rec["album"]
+                        synced = lrclib.to_lrc(rec)
+                        if synced:
+                            lrc_map["lrclib"] = synced
+                            primary_lang = "lrclib"
+                            primary_lrc = synced
+                            lyrics_source_used = "lrclib"
+                            self._emit({"type": "status", "stage": "Loaded synced lyrics from LRCLIB..."})
 
                 if not primary_lrc:
                     self._emit({"type": "status", "stage": "Extracting synced lyrics (.lrc)..."})
