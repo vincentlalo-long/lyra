@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
-use crate::app::{App, PlaylistIoModal, PlaylistIoMode, ThemePickerModal, LyricSearchModal, ViewMode};
+use crate::app::{App, PlaylistIoModal, PlaylistIoMode, ThemePickerModal, ViewMode};
 use crate::playlist::{export_m3u, load_m3u};
 
 #[cfg(feature = "download")]
@@ -457,6 +457,9 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
                 return true;
             }
             KeyCode::Enter => {
+                if modal.is_loading {
+                    return true;
+                }
                 // Confirm: download selected lyrics
                 let selected = modal.results.get(modal.selected).cloned();
                 let song_path = modal.song_path.clone();
@@ -710,27 +713,7 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
 
         // Lyric search (opens on `g`; searches LRCLIB for synced lyrics).
         KeyCode::Char('g') => {
-            let song_path = app.get_selected_path();
-            let artist = song_path.as_ref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            let title = song_path.as_ref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            
-            // Call Python lyric-search API via App method
-            let results = app.fetch_lyrics_from_api(&artist, &title);
-            
-            app.lyric_search_modal = Some(LyricSearchModal {
-                query: format!("{} - {}", artist, title),
-                results,
-                selected: 0,
-                song_path,
-            });
+            app.start_lyric_search();
         }
 
         // Reload theme preset from config.toml (e.g. after the theme-packs

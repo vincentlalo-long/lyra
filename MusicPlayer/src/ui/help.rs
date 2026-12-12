@@ -54,8 +54,12 @@ pub fn render(frame: &mut Frame, app: &App) {
             Span::styled("Scroll page up / down", Style::default().fg(app.theme.text)),
         ]),
         Line::from(vec![
-            Span::styled("    g / G      ", Style::default().fg(app.theme.warning)),
+            Span::styled("    Home / G   ", Style::default().fg(app.theme.warning)),
             Span::styled("Jump to top / bottom", Style::default().fg(app.theme.text)),
+        ]),
+        Line::from(vec![
+            Span::styled("    g          ", Style::default().fg(app.theme.warning)),
+            Span::styled("Search synced lyrics (LRCLIB) for selected song", Style::default().fg(app.theme.text)),
         ]),
         Line::from(vec![
             Span::styled("    C          ", Style::default().fg(app.theme.warning)),

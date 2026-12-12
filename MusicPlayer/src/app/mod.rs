@@ -4,7 +4,6 @@ use std::sync::mpsc;
 use std::sync::mpsc as plugin_mpsc;
 use std::time::Instant;
 use std::collections::HashMap;
-use std::process::Command;
 use anyhow::Result;
 use crate::{
     audio::AudioPlayer,
@@ -80,6 +79,7 @@ pub struct LyricSearchModal {
     pub results: Vec<LyricSearchResult>,
     pub selected: usize,
     pub song_path: Option<PathBuf>,
+    pub is_loading: bool,
 }
 
 /// Result from LRCLIB lyric search.
@@ -169,6 +169,9 @@ pub struct App {
     pub theme_picker_modal: Option<ThemePickerModal>,
     /// Lyric search modal state.
     pub lyric_search_modal: Option<LyricSearchModal>,
+    /// Background LRCLIB lyric search receiver, drained every main-loop tick.
+    #[cfg(feature = "download")]
+    pub lyric_search_rx: Option<plugin_mpsc::Receiver<Vec<LyricSearchResult>>>,
     /// Caret (char index) inside the active browser-modal text input.
     /// Reset to end-of-text whenever a modal opens or its field changes.
     pub browser_caret: usize,
@@ -318,6 +321,8 @@ impl App {
             playlist_io_modal: None,
             theme_picker_modal: None,
             lyric_search_modal: None,
+            #[cfg(feature = "download")]
+            lyric_search_rx: None,
             browser_caret: 0,
             seekbar_rect: None,
             seeking_drag: false,
@@ -486,52 +491,150 @@ impl App {
         self.theme = t;
     }
 
-    /// Search and download lyrics via LRCLIB API for the given result,
-    /// saving a `.lrc` file next to the song and loading it into `app.lyrics`.
+    /// Save a `.lrc` file next to `song_path` and reload `self.lyrics` only if
+    /// `song_path` is the currently playing track.
     pub fn download_lyrics(&mut self, result: &crate::app::LyricSearchResult, song_path: &Path) -> Result<()> {
         let lrc_path = song_path.with_extension("lrc");
         std::fs::write(&lrc_path, &result.lyrics)?;
-        
-        // Load the lyrics into the app
-        self.lyrics = crate::lyrics::Lyrics::load_for_song(song_path);
-        
+
+        if self.current_playing_path.as_deref() == Some(song_path) {
+            self.lyrics = crate::lyrics::Lyrics::load_for_song(song_path);
+        }
+
         Ok(())
     }
 
-    /// Fetch lyrics from LRCLIB API for artist/title. Returns matching results.
-    pub fn fetch_lyrics_from_api(&self, artist: &str, title: &str) -> Vec<crate::app::LyricSearchResult> {
-        let script = Self::find_lyric_script();
-        let Ok(output) = Command::new("python3")
-            .arg(&script)
-            .arg("lyric-search")
-            .arg("--artist")
-            .arg(artist)
-            .arg("--title")
-            .arg(title)
-            .arg("--json")
-            .output()
-        else {
-            return Vec::new();
+    /// Start an asynchronous LRCLIB lyric search for the currently selected track.
+    #[cfg(not(feature = "download"))]
+    pub fn start_lyric_search(&mut self) {
+        self.set_toast("Lyric search requires the 'download' feature".to_string());
+    }
+
+    /// Start an asynchronous LRCLIB lyric search for the currently selected track.
+    #[cfg(feature = "download")]
+    pub fn start_lyric_search(&mut self) {
+        let Some(song_path) = self.get_selected_path() else {
+            self.set_toast("No song selected".to_string());
+            return;
         };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let data: serde_json::Value = match serde_json::from_str(&stdout) {
-            Ok(d) => d,
-            Err(_) => return Vec::new(),
-        };
-        let mut results = Vec::new();
-        if let Some(lyrics) = data.get("lyrics").and_then(|v| v.as_str()) {
-            if !lyrics.is_empty() {
-                results.push(crate::app::LyricSearchResult {
-                    artist: data.get("artist").and_then(|v| v.as_str()).unwrap_or(artist).to_string(),
-                    title: data.get("title").and_then(|v| v.as_str()).unwrap_or(title).to_string(),
-                    album: data.get("album").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    duration: data.get("duration").and_then(|v| v.as_u64()).unwrap_or(0),
-                    lyrics: lyrics.to_string(),
-                    synced: data.get("synced").and_then(|v| v.as_bool()).unwrap_or(false),
-                });
-            }
+        if song_path.is_dir() {
+            self.set_toast("Select an audio track to search lyrics".to_string());
+            return;
         }
-        results
+
+        let meta = self.song_meta(&song_path);
+        let query = if meta.artist.is_empty() {
+            meta.title.clone()
+        } else {
+            format!("{} - {}", meta.artist, meta.title)
+        };
+
+        self.lyric_search_modal = Some(LyricSearchModal {
+            query,
+            results: Vec::new(),
+            selected: 0,
+            song_path: Some(song_path),
+            is_loading: true,
+        });
+
+        let (tx, rx) = plugin_mpsc::channel();
+        self.lyric_search_rx = Some(rx);
+
+        let script = Downloader::find_script();
+        let artist = meta.artist;
+        let title = meta.title;
+        let album = meta.album;
+        let duration = meta.duration.map(|d| d.as_secs()).unwrap_or(0);
+
+        std::thread::spawn(move || {
+            let script_dir = script.parent().unwrap_or(Path::new("."));
+            let mut cmd = std::process::Command::new("python3");
+            cmd.env("PYTHONPATH", script_dir)
+                .arg(&script)
+                .arg("lyric-search")
+                .arg("--artist")
+                .arg(&artist)
+                .arg("--title")
+                .arg(&title);
+            if !album.is_empty() {
+                cmd.arg("--album").arg(&album);
+            }
+            if duration > 0 {
+                cmd.arg("--duration").arg(duration.to_string());
+            }
+            cmd.arg("--json");
+
+            let mut results = Vec::new();
+            if let Ok(output) = cmd.output() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if let Ok(data) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                    if let Some(items) = data.get("items").and_then(|v| v.as_array()) {
+                        for item in items {
+                            let lyrics = item
+                                .get("lyrics")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if lyrics.is_empty() {
+                                continue;
+                            }
+                            results.push(LyricSearchResult {
+                                artist: item
+                                    .get("artist")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&artist)
+                                    .to_string(),
+                                title: item
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&title)
+                                    .to_string(),
+                                album: item
+                                    .get("album")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                duration: item
+                                    .get("duration")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0),
+                                lyrics,
+                                synced: item
+                                    .get("synced")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            });
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(results);
+        });
+    }
+
+    /// Drain background LRCLIB lyric search results without blocking the UI loop.
+    #[cfg(feature = "download")]
+    pub fn check_lyric_search_events(&mut self) {
+        let Some(rx) = &self.lyric_search_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(results) => {
+                if let Some(modal) = &mut self.lyric_search_modal {
+                    modal.results = results;
+                    modal.selected = 0;
+                    modal.is_loading = false;
+                }
+                self.lyric_search_rx = None;
+            }
+            Err(plugin_mpsc::TryRecvError::Disconnected) => {
+                if let Some(modal) = &mut self.lyric_search_modal {
+                    modal.is_loading = false;
+                }
+                self.lyric_search_rx = None;
+            }
+            Err(plugin_mpsc::TryRecvError::Empty) => {}
+        }
     }
 
     /// Cycle sleep timer: off -> 15 -> 30 -> 60 -> 90 -> 120 -> off.
@@ -574,74 +677,9 @@ impl App {
         self.set_toast(format!("Theme reloaded: {theme_name}"));
     }
 
-    /// Locate the `main.py` Python helper script (same logic as Downloader).
-    pub fn find_lyric_script() -> PathBuf {
-        // 1. Explicit override via environment variable
-        if let Ok(env_path) = std::env::var("LYRA_PYTHON_SCRIPT") {
-            let p = PathBuf::from(env_path);
-            if p.exists() {
-                return p;
-            }
-        }
-        // 2. Relative to current working directory
-        let cwd_candidates = [
-            PathBuf::from("main.py"),
-            PathBuf::from("../main.py"),
-            PathBuf::from("../../main.py"),
-        ];
-        for c in &cwd_candidates {
-            if c.exists() && c.parent().unwrap_or(Path::new("")).join("lyra").exists() {
-                if let Ok(abs) = c.canonicalize() {
-                    return abs;
-                }
-                return c.clone();
-            }
-        }
-        // 3. Relative to the running executable directory
-        if let Ok(exe) = std::env::current_exe() {
-            let mut curr = exe.parent();
-            while let Some(parent) = curr {
-                let candidate = parent.join("main.py");
-                if candidate.exists() && parent.join("lyra").exists() {
-                    return candidate;
-                }
-                curr = parent.parent();
-            }
-        }
-        // 4. Check known development repo locations in user's home directory
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let dev_paths = [
-                home.join("projects/lyra/main.py"),
-                home.join("project/lyra/main.py"),
-                home.join("lyra/main.py"),
-                home.join("code/lyra/main.py"),
-                home.join("src/lyra/main.py"),
-            ];
-            for p in &dev_paths {
-                if p.exists() && p.parent().map(|d| d.join("lyra").exists()).unwrap_or(false) {
-                    return p.clone();
-                }
-            }
-        }
-        // 5. Check standard user data / config directories
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let user_paths = [
-                home.join(".local/share/lyra/scripts/main.py"),
-                home.join(".local/share/lyra/main.py"),
-                home.join(".config/lyra/scripts/main.py"),
-                home.join(".config/lyra/main.py"),
-            ];
-            for p in &user_paths {
-                if p.exists() {
-                    return p.clone();
-                }
-            }
-        }
-        PathBuf::from("main.py")
-    }
-
     /// Get the currently selected song path from the active view (Playlist/Queue/Browser).
     /// Falls back to None if no selection.
+    #[cfg(feature = "download")]
     pub fn get_selected_path(&mut self) -> Option<PathBuf> {
         match self.view_mode {
             ViewMode::Playlist => {
@@ -1065,6 +1103,68 @@ mod tests {
             app.toggle_selected_plugin();
             assert_eq!(app.download.search_limit, 25);
             assert!(app.toast_text().is_some_and(|t| t.contains("Search result limit")));
+        }
+    }
+
+    #[test]
+    fn test_download_lyrics_for_other_song_does_not_overwrite_playing_lyrics() {
+        let temp_dir = std::env::temp_dir().join(format!("lyra_lrc_iso_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let song_a = temp_dir.join("Artist A - Song A.mp3");
+        let song_b = temp_dir.join("Sơn Tùng M-TP - Lạc Trôi.mp3");
+        let _ = std::fs::write(&song_a, b"mp3");
+        let _ = std::fs::write(&song_b, b"mp3");
+
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.current_playing_path = Some(song_a.clone());
+            app.lyrics = None;
+            let res = LyricSearchResult {
+                artist: "Sơn Tùng M-TP".into(),
+                title: "Lạc Trôi".into(),
+                album: String::new(),
+                duration: 230,
+                lyrics: "[00:01.00] Người theo hương hoa".into(),
+                synced: true,
+            };
+            app.download_lyrics(&res, &song_b).unwrap();
+            assert!(song_b.with_extension("lrc").is_file());
+            assert!(app.lyrics.is_none(), "active playing song lyrics must not be replaced by song B");
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_download_lyrics_for_playing_song_reloads_lyrics() {
+        let temp_dir = std::env::temp_dir().join(format!("lyra_lrc_cur_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let song_a = temp_dir.join("Sơn Tùng M-TP - Lạc Trôi.mp3");
+        let _ = std::fs::write(&song_a, b"mp3");
+
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.current_playing_path = Some(song_a.clone());
+            app.lyrics = None;
+            let res = LyricSearchResult {
+                artist: "Sơn Tùng M-TP".into(),
+                title: "Lạc Trôi".into(),
+                album: String::new(),
+                duration: 230,
+                lyrics: "[00:01.00] Người theo hương hoa".into(),
+                synced: true,
+            };
+            app.download_lyrics(&res, &song_a).unwrap();
+            assert!(app.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty()));
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(not(feature = "download"))]
+    #[test]
+    fn test_start_lyric_search_without_download_feature_sets_toast() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.start_lyric_search();
+            assert!(app.lyric_search_modal.is_none());
+            assert!(app.toast_text().is_some_and(|t| t.contains("download")));
         }
     }
 }

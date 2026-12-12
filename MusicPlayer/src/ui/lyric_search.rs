@@ -73,7 +73,11 @@ pub fn render(frame: &mut Frame, app: &App) {
     ]));
     lines.push(Line::raw(""));
 
-    if modal.results.is_empty() {
+    if modal.is_loading {
+        lines.push(Line::from(vec![
+            Span::styled("Searching LRCLIB...", Style::default().fg(app.theme.muted)),
+        ]));
+    } else if modal.results.is_empty() {
         lines.push(Line::from(vec![
             Span::styled("No results found.", Style::default().fg(app.theme.muted)),
         ]));
@@ -102,10 +106,16 @@ pub fn render(frame: &mut Frame, app: &App) {
                 " [plain]"
             };
 
+            let label = if result.album.is_empty() {
+                format!("{} - {} ({}s){}", result.artist, result.title, result.duration, synced_tag)
+            } else {
+                format!("{} - {} [{}] ({}s){}", result.artist, result.title, result.album, result.duration, synced_tag)
+            };
+
             lines.push(Line::from(vec![
                 Span::styled(prefix, prefix_style),
                 Span::styled(
-                    format!("{}{} - {} ({}s){}", result.artist, result.title, result.album, result.duration, synced_tag),
+                    label,
                     if is_selected {
                         Style::default().fg(app.theme.warning).add_modifier(Modifier::BOLD)
                     } else {

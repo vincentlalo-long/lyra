@@ -208,6 +208,10 @@ fn run_loop(terminal: &mut terminal::Tui, app: &mut App) -> Result<()> {
         #[cfg(feature = "download")]
         app.check_download_events();
 
+        // Check background LRCLIB lyric search events
+        #[cfg(feature = "download")]
+        app.check_lyric_search_events();
+
         // Check background community-plugin installer events
         app.check_plugin_downloads();
 

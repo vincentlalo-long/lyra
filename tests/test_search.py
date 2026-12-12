@@ -273,6 +273,26 @@ class TestLrclib(unittest.TestCase):
         self.assertTrue(probe["has_auto"])
         self.assertEqual(probe["langs"], [])
 
+    def test_cli_lyric_search_uses_search_api_and_returns_items(self):
+        import io, json, sys
+        from unittest.mock import patch
+        from lyra import cli, lrclib
+
+        fake_records = [
+            {"artist": "Ed Sheeran", "title": "Shape of You", "album": "Divide", "duration": 233, "synced_lyrics": "[00:01.00] Line", "plain_lyrics": "Line", "has_synced": True, "has_plain": True},
+            {"artist": "Ed Sheeran", "title": "Shape of You (Acoustic)", "album": "Single", "duration": 223, "synced_lyrics": "", "plain_lyrics": "Line", "has_synced": False, "has_plain": True},
+        ]
+        buf = io.StringIO()
+        with patch.object(sys, "argv", ["lyra", "lyric-search", "--artist", "Ed Sheeran", "--title", "Shape of You", "--json"]), \
+             patch.object(lrclib, "best_match", return_value=fake_records[0]), \
+             patch.object(lrclib, "search", return_value=fake_records), \
+             patch("sys.stdout", buf):
+            cli.main()
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["type"], "lyric_search")
+        self.assertEqual(len(payload["items"]), 2)
+        self.assertTrue(payload["items"][0]["synced"])
+
 
 if __name__ == "__main__":
     unittest.main()
