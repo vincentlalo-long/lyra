@@ -305,10 +305,6 @@ impl Downloader {
         PathBuf::from("main.py")
     }
 
-    pub fn search(&self, query: String, seq: u64) {
-        self.search_with_limit(query, 15, "auto".to_string(), seq);
-    }
-
     pub fn search_with_limit(&self, query: String, limit: usize, source: String, seq: u64) {
         let sender = self.sender.clone();
         let script = Self::find_script();

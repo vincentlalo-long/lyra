@@ -243,7 +243,6 @@ impl App {
         self.download.cover_preview_path = None;
         self.download.cover_candidates.clear();
         self.download.selected_cover = None;
-        self.download.is_cover_loading = true;
         // LRCLIB already told us whether synced lyrics exist; otherwise probe.
         self.download.lyrics_status = if has_lyrics == Some(true) {
             LyricsStatus::LrclibSynced
@@ -265,7 +264,12 @@ impl App {
         let form_seq = self.download.next_form_seq();
         let cover_seq = self.download.next_cover_seq();
         let src = self.download.cover_source.clone();
-        self.downloader.fetch_covers_query(artist.clone(), title.clone(), None, Some(src), cover_seq);
+        if src == "youtube" {
+            self.download.is_cover_loading = false;
+        } else {
+            self.download.is_cover_loading = true;
+            self.downloader.fetch_covers_query(artist.clone(), title.clone(), None, Some(src), cover_seq);
+        }
         // Background lyric probe for the Lyrics-row badge (silent on failure).
         // A positive LRCLIB hit is authoritative and the download will use it,
         // so skip the (slower) combined probe in that case.
@@ -733,6 +737,26 @@ mod tests {
             assert!(app.download.cover_candidates.is_empty(), "stale CoverResults must be ignored");
             assert!(app.download.selected_cover.is_none());
             assert_eq!(app.download.cover_picker_selected, 0);
+        }
+    }
+
+    #[test]
+    fn test_open_metadata_form_with_youtube_cover_source_does_not_search_covers() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.cover_source = "youtube".into();
+            app.open_metadata_form(
+                "https://youtu.be/abc".into(),
+                "Song".into(),
+                "Artist".into(),
+                None,
+                None,
+                Some(true),
+                vec![],
+                180,
+            );
+            assert!(!app.download.is_cover_loading, "youtube cover source must not start cover search");
+            assert!(app.download.cover_candidates.is_empty());
         }
     }
 }

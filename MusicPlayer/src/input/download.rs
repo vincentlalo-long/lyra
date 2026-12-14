@@ -102,6 +102,7 @@ pub(super) fn handle_download_key(app: &mut App, event: KeyEvent) -> bool {
                 app.download.refresh_file_hover();
             }
             KeyCode::Char('c') | KeyCode::Char('C') | KeyCode::Delete => {
+                app.download.cover_picker_selected = 0;
                 app.download.form_custom_cover = None;
                 app.download.selected_cover = None;
                 app.download.update_cover_preview();
@@ -1270,6 +1271,40 @@ mod tests {
             handle_download_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             assert!(app.download.show_cover_file_picker);
             assert_eq!(app.download.selected_cover, None);
+        }
+    }
+
+    #[test]
+    fn test_cover_picker_clear_key_resets_selection_and_clears_preview() {
+        use crate::download::events::CoverCandidate;
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let p1 = temp_dir.join(format!("lyra_clr_1_{}.png", std::process::id()));
+            let p2 = temp_dir.join(format!("lyra_clr_2_{}.png", std::process::id()));
+            image::RgbImage::new(10, 10).save(&p1).unwrap();
+            image::RgbImage::new(10, 10).save(&p2).unwrap();
+
+            app.download.show_metadata_form = true;
+            app.download.show_cover_picker_modal = true;
+            app.download.cover_picker_input_active = false;
+            app.download.cover_candidates = vec![
+                CoverCandidate { source: "itunes".into(), artist: "A".into(), title: "T".into(), album: "Alb1".into(), year: String::new(), cover_url: "https://x/1".into(), score: 90.0, cached_path: Some(p1.to_string_lossy().into()) },
+                CoverCandidate { source: "deezer".into(), artist: "A".into(), title: "T".into(), album: "Alb2".into(), year: String::new(), cover_url: "https://x/2".into(), score: 85.0, cached_path: Some(p2.to_string_lossy().into()) },
+            ];
+            app.download.cover_picker_selected = 2;
+            app.download.selected_cover = Some(1);
+            app.download.update_cover_preview();
+            assert!(app.download.cover_preview_path.is_some());
+
+            handle_download_key(&mut app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+            assert_eq!(app.download.cover_picker_selected, 0);
+            assert!(app.download.selected_cover.is_none());
+            assert!(app.download.form_custom_cover.is_none());
+            assert!(app.download.cover_preview_path.is_none());
+            assert!(app.download.cover_preview_art.is_none());
+
+            let _ = std::fs::remove_file(&p1);
+            let _ = std::fs::remove_file(&p2);
         }
     }
 }
