@@ -779,7 +779,7 @@ impl Downloader {
 
             if let Some(stdout) = child.stdout.take() {
                 let reader = BufReader::new(stdout);
-                for line in reader.lines().flatten() {
+                for line in reader.lines().map_while(Result::ok) {
                     let line = clean_stdout_json_line(&line);
                     if line.starts_with('{') {
                         if let Ok(ev) = serde_json::from_str::<RawEvent>(line) {
