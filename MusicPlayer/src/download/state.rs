@@ -127,6 +127,12 @@ pub struct DownloadState {
     /// Last time a real progress event arrived (or the download started).
     /// Drives the fake crawl so the bar never looks frozen at 0%.
     last_progress_at: Instant,
+
+    // Monotonic sequence IDs to drop stale async worker events
+    pub search_seq: u64,
+    pub form_seq: u64,
+    pub cover_seq: u64,
+    pub download_seq: u64,
 }
 
 /// Fake crawl speed (%/s) while no real progress arrives, and the cap it
@@ -198,7 +204,7 @@ impl DownloadState {
             crop_staging: false,
 
             show_dir_picker: false,
-            dir_picker: crate::browser::FileBrowser::new(initial_dir),
+            dir_picker: crate::browser::FileBrowser::for_dirs(initial_dir),
 
             is_downloading: false,
             active_title: String::new(),
@@ -210,7 +216,32 @@ impl DownloadState {
             last_error: None,
             last_completed: None,
             last_progress_at: Instant::now(),
+
+            search_seq: 0,
+            form_seq: 0,
+            cover_seq: 0,
+            download_seq: 0,
         }
+    }
+
+    pub fn next_search_seq(&mut self) -> u64 {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.search_seq
+    }
+
+    pub fn next_form_seq(&mut self) -> u64 {
+        self.form_seq = self.form_seq.wrapping_add(1);
+        self.form_seq
+    }
+
+    pub fn next_cover_seq(&mut self) -> u64 {
+        self.cover_seq = self.cover_seq.wrapping_add(1);
+        self.cover_seq
+    }
+
+    pub fn next_download_seq(&mut self) -> u64 {
+        self.download_seq = self.download_seq.wrapping_add(1);
+        self.download_seq
     }
 
     /// Mutable text of a typeable form field (0: Title, 1: Artist,
@@ -419,31 +450,29 @@ impl DownloadState {
     }
 
     /// Refresh decoded preview image based on currently selected candidate or custom local cover
-    pub fn update_cover_preview(&mut self) {        let path_to_load = if self.cover_picker_selected == 0 {
-            if let Some(custom) = &self.form_custom_cover {
-                if std::path::Path::new(custom).exists() {
-                    Some(custom.clone())
-                } else {
-                    None
-                }
+    pub fn update_cover_preview(&mut self) {
+        let existing = |p: &Option<String>| {
+            p.as_ref().filter(|s| std::path::Path::new(s).exists()).cloned()
+        };
+        let candidate_at = |idx: usize| -> Option<String> {
+            let cand_idx = idx.min(self.cover_candidates.len().saturating_sub(1));
+            self.cover_candidates
+                .get(cand_idx)
+                .and_then(|c| existing(&c.cached_path))
+        };
+
+        let path_to_load = if !self.show_cover_picker_modal {
+            if self.form_custom_cover.is_some() {
+                existing(&self.form_custom_cover)
+            } else if !self.cover_candidates.is_empty() {
+                candidate_at(self.selected_cover.unwrap_or(0))
             } else {
                 None
             }
+        } else if self.cover_picker_selected == 0 {
+            existing(&self.form_custom_cover)
         } else if !self.cover_candidates.is_empty() {
-            let cand_idx = (self.cover_picker_selected - 1).min(self.cover_candidates.len() - 1);
-            if let Some(cand) = self.cover_candidates.get(cand_idx) {
-                if let Some(cached) = &cand.cached_path {
-                    if std::path::Path::new(cached).exists() {
-                        Some(cached.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+            candidate_at(self.cover_picker_selected - 1)
         } else {
             None
         };

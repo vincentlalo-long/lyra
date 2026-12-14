@@ -9,6 +9,12 @@ use super::caret::caret_end;
 use crate::app::App;
 
 impl App {
+    fn selected_browser_entry(&self) -> Option<PathBuf> {
+        let filtered = self.browser.filtered_indices(&self.search_query);
+        crate::app::pick_filtered(&filtered, self.browser.selected)
+            .and_then(|idx| self.browser.entries.get(idx).cloned())
+    }
+
     /// Opens the prompt modal to create a new album (folder) in current browser directory
     pub fn browser_create_album_prompt(&mut self) {
         self.browser_modal = Some(BrowserActionModal::NewAlbum {
@@ -21,11 +27,7 @@ impl App {
     /// If it's an album/folder: ONLY deletes if the folder is empty (safe data protection).
     /// If it's a file: deletes the file and removes it from active playlist if present.
     pub fn browser_delete_selected(&mut self) {
-        let filtered = self.browser.filtered_indices(&self.search_query);
-        let Some(&entry_idx) = filtered.get(self.browser.selected) else {
-            return;
-        };
-        let Some(entry_path) = self.browser.entries.get(entry_idx).cloned() else {
+        let Some(entry_path) = self.selected_browser_entry() else {
             return;
         };
 
@@ -115,11 +117,7 @@ impl App {
 
     /// Opens modal to move selected track to another album
     pub fn browser_move_track_prompt(&mut self) {
-        let filtered = self.browser.filtered_indices(&self.search_query);
-        let Some(&entry_idx) = filtered.get(self.browser.selected) else {
-            return;
-        };
-        let Some(entry_path) = self.browser.entries.get(entry_idx).cloned() else {
+        let Some(entry_path) = self.selected_browser_entry() else {
             return;
         };
 
@@ -141,11 +139,7 @@ impl App {
     /// Opens modal to edit track metadata (Title, Artist, Album, File name)
     /// or rename album folder
     pub fn browser_edit_prompt(&mut self) {
-        let filtered = self.browser.filtered_indices(&self.search_query);
-        let Some(&entry_idx) = filtered.get(self.browser.selected) else {
-            return;
-        };
-        let Some(entry_path) = self.browser.entries.get(entry_idx).cloned() else {
+        let Some(entry_path) = self.selected_browser_entry() else {
             return;
         };
 
@@ -283,11 +277,7 @@ impl App {
 
     /// Opens the cover-art picker for the selected track (`B` in Browser).
     pub fn browser_set_cover_prompt(&mut self) {
-        let filtered = self.browser.filtered_indices(&self.search_query);
-        let Some(&entry_idx) = filtered.get(self.browser.selected) else {
-            return;
-        };
-        let Some(entry_path) = self.browser.entries.get(entry_idx).cloned() else {
+        let Some(entry_path) = self.selected_browser_entry() else {
             return;
         };
         if !entry_path.is_file() {

@@ -16,8 +16,9 @@ def _timestamp_to_seconds(ts_str: str) -> float:
 
 def _seconds_to_lrc_tag(seconds: float) -> str:
     # Convert seconds into [mm:ss.xx]
-    mins = int(seconds // 60)
-    secs = seconds % 60
+    total_cs = max(0, int(round(seconds * 100)))
+    mins = total_cs // 6000
+    secs = (total_cs % 6000) / 100.0
     return f"[{mins:02d}:{secs:05.2f}]"
 
 

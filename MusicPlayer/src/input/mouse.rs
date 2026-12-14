@@ -33,11 +33,7 @@ fn over_seekbar(rect: Rect, column: u16, row: u16) -> bool {
 }
 
 fn modal_open(app: &App) -> bool {
-    if app.show_help || app.browser_modal.is_some() || app.scanner.is_scanning {
-        return true;
-    }
-    #[cfg(feature = "genre")]
-    if app.genre_picker.is_some() || app.genre_tagger.is_some() {
+    if crate::ui::is_any_overlay_modal_open(app) {
         return true;
     }
     #[cfg(feature = "download")]
@@ -86,7 +82,7 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) -> bool {
                 return false;
             }
             // Allow the pointer to drift one row above/below the bar.
-            if ev.row.saturating_sub(rect.y) <= 1 || rect.y.saturating_sub(ev.row) <= 1 {
+            if ev.row.abs_diff(rect.y) <= 1 {
                 if let Some(ratio) = ratio_for_column(ev.column, rect) {
                     seek_to_ratio(app, ratio);
                     return true;
@@ -141,5 +137,32 @@ mod tests {
         assert_eq!(ratio_to_target(0.0, total), Duration::ZERO);
         assert_eq!(ratio_to_target(1.0, total), total);
         assert_eq!(ratio_to_target(2.0, total), total);
+    }
+
+    #[test]
+    fn test_drag_far_row_is_ignored_and_theme_modal_blocks_mouse() {
+        use crate::app::ThemePickerModal;
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.seekbar_rect = Some(Rect { x: 10, y: 20, width: 40, height: 1 });
+            app.audio.duration = Some(Duration::from_secs(100));
+            app.seeking_drag = true;
+
+            // Row 5 is 15 rows away from seekbar y=20 -> must NOT be consumed
+            let far_drag = MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: 25,
+                row: 5,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            };
+            assert!(!handle_mouse(&mut app, far_drag));
+
+            // Theme picker open -> modal_open() must block mouse
+            app.theme_picker_modal = Some(ThemePickerModal {
+                selected_idx: 0,
+                original_theme: "mocha".into(),
+            });
+            assert!(modal_open(&app));
+        }
     }
 }

@@ -2,8 +2,6 @@ import os
 import sys
 import json
 import argparse
-import urllib.request
-import urllib.parse
 from .core import LyraPipeline, search_youtube, get_video_info, probe_lyrics
 
 
@@ -405,37 +403,40 @@ def main():
             sys.exit(1)
 
     elif args.command == "lyric-search":
+        from . import lrclib
         try:
-            params = urllib.parse.urlencode({
-                "artist_name": args.artist,
-                "track_name": args.title,
-            })
-            if args.album:
-                params += f"&album_name={urllib.parse.quote(args.album)}"
-            if args.duration:
-                params += f"&duration={args.duration}"
-            url = f"https://lrclib.net/api/get?{params}"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            result = {
-                "type": "lyric_search",
-                "artist": data.get("artistName", args.artist),
-                "title": data.get("trackName", args.title),
-                "album": data.get("albumName", ""),
-                "duration": data.get("duration", 0),
-                "lyrics": data.get("syncedLyrics") or data.get("plainLyrics", ""),
-                "synced": bool(data.get("syncedLyrics")),
-            }
+            query = f"{args.artist} {args.title}".strip()
+            best = lrclib.best_match(
+                args.artist, args.title, args.album, args.duration or None
+            )
+            candidates = lrclib.search(query, limit=10)
+            records = []
+            seen = set()
+            for rec in ([best] if best else []) + candidates:
+                key = (rec.get("artist", ""), rec.get("title", ""), rec.get("duration", 0))
+                if key in seen:
+                    continue
+                lyrics = rec.get("synced_lyrics") or rec.get("plain_lyrics") or ""
+                if not lyrics:
+                    continue
+                seen.add(key)
+                records.append({
+                    "artist": rec.get("artist", args.artist),
+                    "title": rec.get("title", args.title),
+                    "album": rec.get("album", ""),
+                    "duration": int(rec.get("duration") or 0),
+                    "lyrics": lyrics,
+                    "synced": bool(rec.get("has_synced") and rec.get("synced_lyrics")),
+                })
             if args.json:
-                print(json.dumps(result), flush=True)
+                print(json.dumps({"type": "lyric_search", "items": records}), flush=True)
             else:
-                if result["lyrics"]:
-                    print(f"Found lyrics for {result['artist']} - {result['title']}")
-                    print(f"Synced: {'yes' if result['synced'] else 'no'}")
-                    print(f"Duration: {result['duration']}s")
+                if records:
+                    for i, item in enumerate(records, 1):
+                        tag = "synced" if item["synced"] else "plain"
+                        print(f"{i}. {item['artist']} - {item['title']} [{item['album']}] ({item['duration']}s, {tag})")
                     print("---")
-                    print(result["lyrics"])
+                    print(records[0]["lyrics"])
                 else:
                     print("No lyrics found.")
         except Exception as e:

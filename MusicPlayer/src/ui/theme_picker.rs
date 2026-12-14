@@ -14,7 +14,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     let screen = frame.area();
     let themes = crate::theme::Theme::available();
     let popup_w = 52u16.min(screen.width.saturating_sub(4));
-    let popup_h = (themes.len() + 4).min(16).min(screen.height.saturating_sub(4) as usize) as u16;
+    let popup_h = (themes.len() + 6).min(18).min(screen.height.saturating_sub(2) as usize) as u16;
 
     let v_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -62,13 +62,27 @@ pub fn render(frame: &mut Frame, app: &App) {
         return;
     }
 
-    let mut lines = Vec::new();
-    lines.push(Line::from(vec![
-        Span::styled(" Available themes: ", Style::default().fg(app.theme.warning).add_modifier(Modifier::BOLD)),
-    ]));
-    lines.push(Line::raw(""));
+    let inner_h = inner.height as usize;
+    let show_chrome = inner_h > 4;
+    let visible_themes = if show_chrome { inner_h - 4 } else { inner_h };
+    let scroll = if themes.len() > visible_themes && visible_themes > 0 {
+        modal
+            .selected_idx
+            .saturating_sub(visible_themes - 1)
+            .min(themes.len() - visible_themes)
+    } else {
+        0
+    };
 
-    for (i, theme_name) in themes.iter().enumerate() {
+    let mut lines = Vec::new();
+    if show_chrome {
+        lines.push(Line::from(vec![
+            Span::styled(" Available themes: ", Style::default().fg(app.theme.warning).add_modifier(Modifier::BOLD)),
+        ]));
+        lines.push(Line::raw(""));
+    }
+
+    for (i, theme_name) in themes.iter().enumerate().skip(scroll).take(visible_themes) {
         let is_selected = i == modal.selected_idx;
         let is_current = *theme_name == app.theme_name;
 
@@ -103,14 +117,49 @@ pub fn render(frame: &mut Frame, app: &App) {
         ]));
     }
 
-    lines.push(Line::raw(""));
-    lines.push(Line::from(vec![
-        Span::styled("Current: ", Style::default().fg(app.theme.faint)),
-        Span::styled(app.theme_name.as_str(), Style::default().fg(app.theme.info).add_modifier(Modifier::BOLD)),
-    ]));
+    if show_chrome {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled("Current: ", Style::default().fg(app.theme.faint)),
+            Span::styled(app.theme_name.as_str(), Style::default().fg(app.theme.info).add_modifier(Modifier::BOLD)),
+        ]));
+    }
 
     let paragraph = Paragraph::new(lines)
         .block(block)
         .style(Style::default().bg(app.theme.selected_bg));
     frame.render_widget(paragraph, popup_area);
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{backend::TestBackend, Terminal};
+    use crate::app::{App, ThemePickerModal};
+
+    fn buffer_text(term: &Terminal<TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let area = buf.area;
+        (0..area.height)
+            .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_theme_picker_shows_current_line_on_80x24() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.theme_picker_modal = Some(ThemePickerModal {
+                selected_idx: 0,
+                original_theme: app.theme_name.clone(),
+            });
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| super::render(f, &app)).unwrap();
+            let text = buffer_text(&term);
+            assert!(
+                text.contains("Current:"),
+                "theme picker on 80x24 must show 'Current:' line, got:\n{text}"
+            );
+        }
+    }
 }

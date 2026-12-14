@@ -7,8 +7,7 @@ use id3::TagLike;
 use crate::app::App;
 
 impl App {
-    /// Embeds `image_path` as the track's front cover (ID3 APIC) and saves
-    /// a `cover.jpg` next to the track for file-based fallbacks.
+    /// Embeds `image_path` as the track's front cover (ID3 APIC).
     pub(super) fn embed_track_cover(&mut self, target_file: &Path, image_path: &Path) {
         let ext = image_path
             .extension()
@@ -27,6 +26,7 @@ impl App {
             }
         };
         let mut tag = id3::Tag::read_from_path(target_file).unwrap_or_else(|_| id3::Tag::new());
+        tag.remove_all_pictures();
         tag.add_frame(id3::frame::Picture {
             mime_type: mime_type.to_string(),
             picture_type: id3::frame::PictureType::CoverFront,
@@ -37,17 +37,11 @@ impl App {
             self.set_toast(format!("Failed to write cover art: {e}"));
             return;
         }
-        // Sibling cover.jpg keeps folder-based fallbacks in sync.
-        if let Some(parent) = target_file.parent() {
-            let _ = std::fs::write(
-                parent.join("cover.jpg"),
-                std::fs::read(image_path).unwrap_or_default(),
-            );
-        }
         self.meta_cache.remove(target_file);
         // Refresh the live cover when it belongs to the playing track.
         if self.current_playing_path.as_deref() == Some(target_file) {
             self.cover = Some(crate::cover::AlbumArt::load_for_song(target_file));
+            self.last_kitty_rendered = None;
         }
         self.browser.refresh();
         let name = target_file

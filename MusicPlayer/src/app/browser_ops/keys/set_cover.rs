@@ -53,7 +53,7 @@ impl App {
                     }
                 }
             }
-            KeyCode::Backspace => {
+            KeyCode::Backspace | KeyCode::Left => {
                 picker.go_parent();
                 self.browser_modal = Some(BrowserActionModal::SetCover {
                     target_file,

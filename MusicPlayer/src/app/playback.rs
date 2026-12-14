@@ -73,11 +73,7 @@ impl App {
             ViewMode::Browser => self.browser.next(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.next("");
-                } else if self.download.show_metadata_form {
-                    self.download.form_field_idx = (self.download.form_field_idx + 1) % 6;
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = (self.download.selected_result + 1) % self.download.search_results.len();
                 }
             }
@@ -102,11 +98,7 @@ impl App {
             ViewMode::Browser => self.browser.previous(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.previous("");
-                } else if self.download.show_metadata_form {
-                    self.download.form_field_idx = if self.download.form_field_idx == 0 { 5 } else { self.download.form_field_idx - 1 };
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = if self.download.selected_result == 0 {
                         self.download.search_results.len() - 1
                     } else {
@@ -136,13 +128,6 @@ impl App {
                 }
             }
             ViewMode::Browser => self.browser.page_down(&self.search_query, 10),
-            #[cfg(feature = "download")]
-            ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.page_down("", 5);
-                }
-            }
-            #[cfg(not(feature = "download"))]
             ViewMode::Extensions => {}
             ViewMode::Plugins => {
                 let max = self.total_plugin_items().saturating_sub(1);
@@ -165,13 +150,6 @@ impl App {
                 }
             }
             ViewMode::Browser => self.browser.page_up(&self.search_query, 10),
-            #[cfg(feature = "download")]
-            ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.page_up("", 5);
-                }
-            }
-            #[cfg(not(feature = "download"))]
             ViewMode::Extensions => {}
             ViewMode::Plugins => {
                 self.plugin_selected = self.plugin_selected.saturating_sub(4);
@@ -191,9 +169,7 @@ impl App {
             ViewMode::Browser => self.browser.first(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.first("");
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = 0;
                 }
             }
@@ -217,9 +193,7 @@ impl App {
             ViewMode::Browser => self.browser.last(&self.search_query),
             #[cfg(feature = "download")]
             ViewMode::Extensions => {
-                if self.download.show_dir_picker {
-                    self.download.dir_picker.last("");
-                } else if !self.download.search_results.is_empty() {
+                if !self.download.search_results.is_empty() {
                     self.download.selected_result = self.download.search_results.len() - 1;
                 }
             }
@@ -325,8 +299,16 @@ impl App {
 
     pub fn on_enter(&mut self) {
         if self.is_searching {
+            let empty_matches = match self.view_mode {
+                ViewMode::Playlist => self.playlist_visible_indices_any().is_empty(),
+                ViewMode::Browser => self.browser.filtered_indices(&self.search_query).is_empty(),
+                _ => false,
+            };
             self.is_searching = false;
             self.search_query.clear();
+            if empty_matches {
+                return;
+            }
         }
 
         match self.view_mode {
@@ -337,8 +319,14 @@ impl App {
             }
             ViewMode::Queue => self.play_queue_selected(),
             ViewMode::Browser => {
-                // Queue-replace flow (`e`): Enter picks the replacement.
-                if self.pending_replace.is_some() {
+                // Queue-replace flow (`e`): Enter picks the replacement, unless
+                // the cursor is on a directory (let the user browse into albums).
+                let is_dir = self
+                    .browser
+                    .entries
+                    .get(self.browser.selected)
+                    .is_some_and(|p| p.is_dir());
+                if self.pending_replace.is_some() && !is_dir {
                     self.confirm_replace();
                 } else if let Some(selected_entry) = self.browser.enter() {
                     let ext = selected_entry
@@ -552,13 +540,6 @@ impl App {
                 return;
             }
 
-            // If playlist only has 1 track: always repeat it
-            if self.playlist.songs.len() == 1 {
-                let song_path = self.playlist.songs[0].clone();
-                self.play_track(&song_path);
-                return;
-            }
-
             match self.repeat_mode {
                 RepeatMode::Track => {
                     self.replay_current_track();
@@ -567,9 +548,11 @@ impl App {
                     self.play_next_track();
                 }
                 RepeatMode::Off => {
-                    // Stop at the end of the *visible* list so playback
-                    // never leaks into filtered-out tracks.
-                    if self.playlist_filter_active() {
+                    if !self.queue.is_empty() {
+                        self.play_next_track();
+                    } else if self.playlist_filter_active() {
+                        // Stop at the end of the *visible* list so playback
+                        // never leaks into filtered-out tracks.
                         let indices = self.playlist_visible_indices_any();
                         if !self.playlist.playing_is_last_visible(&indices) {
                             self.play_next_track();
@@ -580,6 +563,20 @@ impl App {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    pub fn check_sleep_timer(&mut self) {
+        if let Some(start) = self.sleep_timer {
+            if self.sleep_timer_minutes > 0
+                && start.elapsed() >= std::time::Duration::from_secs(self.sleep_timer_minutes * 60)
+            {
+                self.sleep_timer = None;
+                if !self.audio.is_paused {
+                    self.audio.toggle_pause();
+                }
+                self.set_toast("Sleep timer: playback stopped".to_string());
             }
         }
     }

@@ -65,17 +65,19 @@ pub fn render_crop_modal(frame: &mut Frame, app: &mut App) {
         ])
         .split(inner);
 
-    // Square canvas for the 1:1 result.
-    let max_side = rows[0].width.min(rows[0].height.saturating_mul(2)).min(40);
-    let side = max_side.max(6);
-    let canvas = ratatui::layout::Rect::new(
-        rows[0].x + rows[0].width.saturating_sub(side) / 2,
-        rows[0].y + rows[0].height.saturating_sub(side / 2) / 2,
-        side,
-        (side / 2).max(3),
-    );
+    // Square canvas clamped strictly inside rows[0].
+    let side = rows[0].width.min(rows[0].height.saturating_mul(2)).min(40);
+    let canvas_h = (side / 2).min(rows[0].height);
 
-    if let Some(art) = &app.download.crop_preview {
+    if side < 2 || canvas_h < 1 {
+        app.kitty_cover_rect = None;
+    } else if let Some(art) = &app.download.crop_preview {
+        let canvas = ratatui::layout::Rect::new(
+            rows[0].x + rows[0].width.saturating_sub(side) / 2,
+            rows[0].y + rows[0].height.saturating_sub(canvas_h) / 2,
+            side,
+            canvas_h,
+        );
         if crate::cover::is_kitty_supported() {
             let buf = frame.buffer_mut();
             for y in canvas.y..canvas.bottom() {
@@ -118,4 +120,52 @@ pub fn render_crop_modal(frame: &mut Frame, app: &mut App) {
         )]));
     }
     frame.render_widget(Paragraph::new(info).alignment(Alignment::Center), rows[1]);
+}
+
+#[cfg(test)]
+mod tests {
+    use image::DynamicImage;
+    use ratatui::{backend::TestBackend, Terminal};
+    use crate::app::App;
+    use crate::cover::AlbumArt;
+
+    #[test]
+    fn test_crop_modal_safe_on_tiny_terminal() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.show_crop_modal = true;
+            app.download.crop_preview = Some(AlbumArt::from_dynamic_image(
+                DynamicImage::new_rgba8(400, 200),
+            ));
+
+            let mut term = Terminal::new(TestBackend::new(24, 10)).unwrap();
+            term.draw(|f| super::render_crop_modal(f, &mut app)).unwrap();
+
+            // On 12x6, canvas must clamp inside rows[0] (y=2..4, x=3..9) and never overwrite/skip the bottom border
+            let mut tiny = Terminal::new(TestBackend::new(12, 6)).unwrap();
+            tiny.draw(|f| super::render_crop_modal(f, &mut app)).unwrap();
+            let buf = tiny.backend().buffer();
+            // popup_w = 8, popup_h = 4 -> centered at x=2, y=1, bottom border at y=4
+            assert_ne!(
+                buf[(4, 4)].symbol(),
+                "▀",
+                "crop preview must not draw halfblocks over the popup border"
+            );
+            assert!(
+                !buf[(4, 4)].skip,
+                "crop preview must not mark popup border cells as skip"
+            );
+            if let Some(r) = app.kitty_cover_rect {
+                assert!(
+                    r.x >= 3 && r.y >= 2 && r.right() <= 9 && r.bottom() <= 4,
+                    "12x6 preview rect must stay inside inner rows[0] (3..9, 2..4), got {r:?}"
+                );
+            }
+
+            // Micro terminal (8x4 -> inner height 0) must skip preview and not panic
+            let mut micro = Terminal::new(TestBackend::new(8, 4)).unwrap();
+            micro.draw(|f| super::render_crop_modal(f, &mut app)).unwrap();
+            assert!(app.kitty_cover_rect.is_none());
+        }
+    }
 }

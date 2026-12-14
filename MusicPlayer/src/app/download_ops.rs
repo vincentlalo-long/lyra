@@ -9,6 +9,10 @@ impl App {
         if !self.download.show_metadata_form {
             return;
         }
+        if self.download.is_downloading {
+            self.set_toast("A download is already in progress (Esc to cancel)".to_string());
+            return;
+        }
         // A confirmed crop focus only takes effect through a local file
         // (remote URLs are re-fetched without focus). If the user cropped
         // and then picked another remote candidate, pin its prefetched
@@ -21,6 +25,7 @@ impl App {
             if let Some(path) = pinned {
                 self.download.form_custom_cover = Some(path);
                 self.download.selected_cover = None;
+                self.download.cover_picker_selected = 0;
                 self.download.update_cover_preview();
             }
         }
@@ -62,7 +67,11 @@ impl App {
         self.download.last_error = None;
         self.download.last_completed = None;
         self.download.show_metadata_form = false;
-        self.downloader.start_download(req);
+        self.download.crop_staging = false;
+        self.download.next_form_seq();
+        self.download.next_cover_seq();
+        let seq = self.download.next_download_seq();
+        self.downloader.start_download(req, seq);
     }
 
     pub fn collect_existing_artists(&self) -> Vec<String> {
@@ -234,7 +243,6 @@ impl App {
         self.download.cover_preview_path = None;
         self.download.cover_candidates.clear();
         self.download.selected_cover = None;
-        self.download.is_cover_loading = true;
         // LRCLIB already told us whether synced lyrics exist; otherwise probe.
         self.download.lyrics_status = if has_lyrics == Some(true) {
             LyricsStatus::LrclibSynced
@@ -253,8 +261,15 @@ impl App {
         self.download.crop_img_size = None;
         self.download.file_hover_preview = None;
         self.download.file_hover_path = None;
+        let form_seq = self.download.next_form_seq();
+        let cover_seq = self.download.next_cover_seq();
         let src = self.download.cover_source.clone();
-        self.downloader.fetch_covers_query(artist.clone(), title.clone(), None, Some(src));
+        if src == "youtube" {
+            self.download.is_cover_loading = false;
+        } else {
+            self.download.is_cover_loading = true;
+            self.downloader.fetch_covers_query(artist.clone(), title.clone(), None, Some(src), cover_seq);
+        }
         // Background lyric probe for the Lyrics-row badge (silent on failure).
         // A positive LRCLIB hit is authoritative and the download will use it,
         // so skip the (slower) combined probe in that case.
@@ -265,6 +280,7 @@ impl App {
                 title,
                 album.unwrap_or_default(),
                 duration_secs,
+                form_seq,
             );
         }
     }
@@ -274,40 +290,7 @@ impl App {
             self.set_toast("Downloader plugin is disabled (enable it in [5] Plugins)".to_string());
             return;
         }
-        if self.download.show_dir_picker {
-            if let Some(selected_dir) = self.download.dir_picker.enter() {
-                let path_str = selected_dir.to_string_lossy().to_string();
-                self.download.form_dir = selected_dir;
-                self.download.show_dir_picker = false;
-                if let Some(item) = self.config_paths.iter_mut().find(|p| p.id == "download_dir") {
-                    item.path = path_str.clone();
-                }
-                let _ = crate::config::Config::save_setting("download_dir", &path_str);
-            }
-        } else if self.download.show_metadata_form {
-            if self.download.form_field_idx == 4 {
-                // Save to field: open dir picker
-                self.download.dir_picker = crate::browser::FileBrowser::new(&self.download.form_dir);
-                self.download.show_dir_picker = true;
-            } else if self.download.form_field_idx == 5 {
-                // Cover field: open cover modal
-                self.download.cover_picker_selected = match self.download.selected_cover {
-                    Some(i) => i + 1,
-                    None => if self.download.form_custom_cover.is_some() { 0 } else { 1 },
-                };
-                self.download.cover_picker_input_active = true;
-                self.download.update_cover_preview();
-                self.download.show_cover_picker_modal = true;
-            } else if self.download.form_field_idx == 6 {
-                self.download.form_field_idx = 7;
-            } else if self.download.form_field_idx < 7 {
-                // Advance to next field on Enter
-                self.download.form_field_idx += 1;
-            } else {
-                // Field 7: Start download!
-                self.start_metadata_download();
-            }
-        } else if self.download.is_input_active {
+        if self.download.is_input_active {
             let q = self.download.query.trim().to_string();
             if q.is_empty() {
                 return;
@@ -315,13 +298,15 @@ impl App {
             if q.starts_with("http://") || q.starts_with("https://") || q.contains("youtu.be") {
                 self.download.is_searching = true;
                 self.download.is_input_active = false;
-                self.downloader.fetch_info(q);
+                let seq = self.download.next_search_seq();
+                self.downloader.fetch_info(q, seq);
             } else {
                 self.download.is_searching = true;
                 self.download.is_input_active = false;
                 let limit = self.download.search_limit;
                 let source = self.download.search_source.clone();
-                self.downloader.search_with_limit(q, limit, source);
+                let seq = self.download.next_search_seq();
+                self.downloader.search_with_limit(q, limit, source, seq);
             }
         } else if !self.download.search_results.is_empty() {
             let item = self.download.search_results[self.download.selected_result].clone();
@@ -330,6 +315,7 @@ impl App {
                 // only now, so search stays fast and YouTube stays secondary.
                 self.download.is_searching = true;
                 self.download.last_error = None;
+                let seq = self.download.next_search_seq();
                 self.downloader.resolve_item(
                     item.artist.clone(),
                     item.title.clone(),
@@ -338,6 +324,7 @@ impl App {
                     item.source.clone(),
                     item.cover_url.clone(),
                     item.year.clone(),
+                    seq,
                 );
             } else {
                 self.open_metadata_form(
@@ -363,7 +350,8 @@ impl App {
         let new_limit = self.download.expand_search_limit();
         self.download.is_searching = true;
         let source = self.download.search_source.clone();
-        self.downloader.search_with_limit(q.clone(), new_limit, source);
+        let seq = self.download.next_search_seq();
+        self.downloader.search_with_limit(q.clone(), new_limit, source, seq);
         self.set_toast(format!("Expanding results for '{q}' to {new_limit}..."));
     }
 
@@ -378,7 +366,8 @@ impl App {
         }
         self.download.is_searching = true;
         let source = self.download.search_source.clone();
-        self.downloader.search_with_limit(q.clone(), next, source);
+        let seq = self.download.next_search_seq();
+        self.downloader.search_with_limit(q.clone(), next, source, seq);
         self.set_toast(format!("Search result limit: {next} (refetching '{q}')"));
     }
 
@@ -398,190 +387,168 @@ impl App {
         self.download.is_searching = true;
         let source = self.download.search_source.clone();
         let limit = self.download.search_limit;
-        self.downloader.search_with_limit(q.clone(), limit, source);
+        let seq = self.download.next_search_seq();
+        self.downloader.search_with_limit(q.clone(), limit, source, seq);
         self.set_toast(format!("Search source: {label} (refetching '{q}')"));
     }
 
     pub fn check_download_events(&mut self) {
         while let Ok(event) = self.downloader.receiver.try_recv() {
-            match event {
-                DownloadEvent::Searching => {
-                    self.download.is_searching = true;
-                    self.download.last_error = None;
+            self.handle_download_event(event);
+        }
+    }
+
+    pub(crate) fn handle_download_event(&mut self, event: DownloadEvent) {
+        match event {
+            DownloadEvent::Searching => {
+                self.download.is_searching = true;
+                self.download.last_error = None;
+            }
+            DownloadEvent::SearchResults { seq, items } => {
+                if seq != self.download.search_seq {
+                    return;
                 }
-                DownloadEvent::SearchResults(items) => {
-                    self.download.is_searching = false;
-                    self.download.search_results = items;
-                    self.download.selected_result = 0;
-                    self.download.is_input_active = false;
+                self.download.is_searching = false;
+                self.download.search_results = items;
+                self.download.selected_result = 0;
+                self.download.is_input_active = false;
+            }
+            DownloadEvent::SearchError { seq, message } => {
+                if seq != self.download.search_seq {
+                    return;
                 }
-                DownloadEvent::InfoLoaded {
+                self.download.is_searching = false;
+                self.download.last_error = Some(message);
+            }
+            DownloadEvent::InfoLoaded {
+                seq,
+                url,
+                title,
+                artist,
+                album,
+                source: _source,
+                cover_url,
+                has_lyrics,
+                lyric_langs,
+                duration_secs,
+            } => {
+                if seq != self.download.search_seq {
+                    return;
+                }
+                self.download.is_searching = false;
+                self.open_metadata_form(
                     url,
                     title,
                     artist,
                     album,
-                    source: _source,
                     cover_url,
                     has_lyrics,
                     lyric_langs,
                     duration_secs,
-                } => {
-                    self.download.is_searching = false;
-                    self.open_metadata_form(
-                        url,
-                        title,
-                        artist,
-                        album,
-                        cover_url,
-                        has_lyrics,
-                        lyric_langs,
-                        duration_secs,
-                    );
+                );
+            }
+            DownloadEvent::LyricsProbe { seq, source, has_manual, has_auto, available_langs } => {
+                if seq != self.download.form_seq {
+                    return;
                 }
-                DownloadEvent::LyricsProbe { source, has_manual, has_auto, available_langs } => {
-                    self.download.lyrics_status = match (source.as_str(), has_manual, has_auto) {
-                        ("lrclib", true, _) => LyricsStatus::LrclibSynced,
-                        ("lrclib", false, true) => LyricsStatus::LrclibPlain,
-                        ("youtube", true, _) => LyricsStatus::YoutubeManual,
-                        ("youtube", false, true) => LyricsStatus::YoutubeAuto,
-                        _ => LyricsStatus::None,
-                    };
-                    // Populate the language picker from probed subtitle langs.
-                    if !available_langs.is_empty() {
-                        self.download.available_lyric_langs = available_langs;
-                        self.download.selected_lyric_lang_idx = 0;
-                    }
+                self.download.lyrics_status = match (source.as_str(), has_manual, has_auto) {
+                    ("lrclib", true, _) => LyricsStatus::LrclibSynced,
+                    ("lrclib", false, true) => LyricsStatus::LrclibPlain,
+                    ("youtube", true, _) => LyricsStatus::YoutubeManual,
+                    ("youtube", false, true) => LyricsStatus::YoutubeAuto,
+                    _ => LyricsStatus::None,
+                };
+                // Populate the language picker from probed subtitle langs.
+                if !available_langs.is_empty() {
+                    self.download.available_lyric_langs = available_langs;
+                    self.download.selected_lyric_lang_idx = 0;
                 }
-                DownloadEvent::ImageStaged { path } => {
-                    self.download.crop_staging = false;
-                    // The staged file becomes a local custom cover, so the
-                    // confirmed crop focus flows through the local path.
-                    self.download.form_custom_cover = Some(path);
-                    self.download.selected_cover = None;
-                    self.download.update_cover_preview();
-                    if !self.download.open_crop_modal() {
-                        self.set_toast("Staged image unreadable, crop cancelled".to_string());
-                    }
+            }
+            DownloadEvent::ImageStaged { seq, path } => {
+                if seq != self.download.form_seq {
+                    return;
                 }
-                DownloadEvent::CoverLoading => {
+                self.download.crop_staging = false;
+                // The staged file becomes a local custom cover, so the
+                // confirmed crop focus flows through the local path.
+                self.download.form_custom_cover = Some(path);
+                self.download.selected_cover = None;
+                self.download.cover_picker_selected = 0;
+                self.download.update_cover_preview();
+                if !self.download.open_crop_modal() {
+                    self.set_toast("Staged image unreadable, crop cancelled".to_string());
+                }
+            }
+            DownloadEvent::ImageStageFailed { seq, message } => {
+                if seq != self.download.form_seq {
+                    return;
+                }
+                self.download.crop_staging = false;
+                self.set_toast(format!("Crop staging failed: {message}"));
+            }
+            DownloadEvent::CoverLoading => {
+                if self.download.show_metadata_form {
                     self.download.is_cover_loading = true;
                 }
-                DownloadEvent::CoverResults(items) => {
-                    self.download.is_cover_loading = false;
-                    self.download.cover_candidates = items;
-                    if self.download.form_custom_cover.is_none() && !self.download.cover_candidates.is_empty() {
-                        self.download.selected_cover = Some(0);
-                        self.download.cover_picker_selected = 1;
-                    }
-                    self.download.update_cover_preview();
-                }
-                DownloadEvent::Progress { percent, speed, eta, stage } => {
-                    self.download.is_downloading = true;
-                    self.download.set_progress(percent, speed, eta, stage);
-                }
-                DownloadEvent::Status(stage) => {
-                    self.download.current_stage = stage;
-                }
-                DownloadEvent::Completed { title, artist, mp3_path, lrc_path: _, lyric_lang, cover_source } => {
-                    self.download.is_downloading = false;
-                    let src = cover_source.unwrap_or_default();
-                    let suffix = if src.is_empty() || src == "none" {
-                        String::new()
-                    } else {
-                        format!(" [{src}]")
-                    };
-                    let lang_suffix = lyric_lang.as_deref().map_or_else(String::new, |l| format!(" [{l}]"));
-                    self.download.last_completed = Some(format!("{artist} - {title}{lang_suffix}{suffix}"));
-                    self.download.last_error = None;
-                    self.browser.refresh();
-                    let mp3_p = PathBuf::from(mp3_path);
-                    // Sorted insert that preserves playing/selected cursors
-                    // by path identity (no display/cursor jump mid-playback).
-                    self.playlist.insert_sorted(mp3_p.clone());
-                    // Auto-embed cover art into ID3 after download (if enabled).
-                    if self.cover_embed {
-                        self.embed_cover_for_track(&mp3_p);
-                    }
-                    // Auto-download lyrics via LRCLIB after download (if enabled).
-                    if self.lyric_download {
-                        if let Err(e) = self.download_lyrics_for_track(&mp3_p) {
-                            self.set_toast(format!("Lyrics download failed: {e}"));
-                        }
-                    }
-                }
-                DownloadEvent::Error(err) => {
-                    self.download.is_searching = false;
-                    self.download.is_downloading = false;
-                    self.download.last_error = Some(err);
-                }
             }
-        }
-    }
-
-    /// Embeds cover art (cover.jpg / cover.png next to the track) into the
-    /// track's ID3 APIC frame using a Python helper (mutagen). Silent on
-    /// failure — cover embedding is a nice-to-have, not a blocker.
-    pub fn embed_cover_for_track(&mut self, mp3_path: &PathBuf) {
-        let parent = match mp3_path.parent() {
-            Some(p) => p,
-            None => return,
-        };
-        // Find cover image next to the track.
-        let cover_exts = ["cover.jpg", "cover.jpeg", "cover.png", "cover.webp"];
-        let cover_path = cover_exts.iter().find_map(|name| {
-            let p = parent.join(name);
-            if p.is_file() { Some(p) } else { None }
-        });
-        let Some(cover_path) = cover_path else {
-            return;
-        };
-
-        let mp3_str = mp3_path.to_string_lossy().to_string();
-        let cover_str = cover_path.to_string_lossy().to_string();
-
-        // Escape backslashes and quotes for safe embedding in a Python string literal.
-        let mp3_py = mp3_str.replace('\\', "\\\\").replace('"', "\\\"");
-        let cover_py = cover_str.replace('\\', "\\\\").replace('"', "\\\"");
-
-        let python_code = format!(
-            "from mutagen.id3 import ID3, APIC\n\
-             from mutagen.mp3 import MP3\n\
-             try:\n\
-                 audio = MP3(\"{mp3}\", ID3=ID3)\n\
-                 try:\n\
-                     tags = audio.tags\n\
-                 except Exception:\n\
-                     tags = ID3()\n\
-                     audio.tags = tags\n\
-                 tags.delall(\"APIC\")\n\
-                 with open(\"{cover}\", \"rb\") as f:\n\
-                     data = f.read()\n\
-                 mime = \"image/png\" if \"{cover}\".lower().endswith(\".png\") else \"image/jpeg\"\n\
-                 tags.add(APIC(encoding=3, mime=mime, type=3, desc=\"Cover\", data=data))\n\
-                 audio.save(v2_version=3)\n\
-                 print(\"OK\")\n\
-             except Exception as e:\n\
-                 print(f\"ERR: {{e}}\")\n",
-            mp3 = mp3_py,
-            cover = cover_py,
-        );
-
-        let output = std::process::Command::new("python3")
-            .args(["-c", &python_code])
-            .output();
-
-        match output {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if stdout.trim() == "OK" {
-                    self.set_toast(format!("Cover embedded: {}", mp3_path.display()));
-                    self.meta_cache.remove(mp3_path);
+            DownloadEvent::CoverResults { seq, items } => {
+                if seq != self.download.cover_seq || !self.download.show_metadata_form {
+                    return;
+                }
+                self.download.is_cover_loading = false;
+                self.download.cover_candidates = items;
+                if self.download.form_custom_cover.is_none() && !self.download.cover_candidates.is_empty() {
+                    self.download.selected_cover = Some(0);
+                    self.download.cover_picker_selected = 1;
+                } else if self.download.cover_candidates.is_empty() {
+                    self.download.selected_cover = None;
+                    self.download.cover_picker_selected = 0;
+                }
+                self.download.update_cover_preview();
+            }
+            DownloadEvent::Progress { seq, percent, speed, eta, stage } => {
+                if seq != self.download.download_seq {
+                    return;
+                }
+                self.download.is_downloading = true;
+                self.download.set_progress(percent, speed, eta, stage);
+            }
+            DownloadEvent::Status { seq, stage } => {
+                if seq != self.download.download_seq {
+                    return;
+                }
+                self.download.current_stage = stage;
+            }
+            DownloadEvent::Completed { seq, title, artist, mp3_path, lrc_path: _, lyric_lang, cover_source } => {
+                if seq != self.download.download_seq {
+                    return;
+                }
+                self.download.is_downloading = false;
+                let src = cover_source.unwrap_or_default();
+                let suffix = if src.is_empty() || src == "none" {
+                    String::new()
                 } else {
-                    self.set_toast(format!("Cover embed failed: {stdout}"));
-                }
+                    format!(" [{src}]")
+                };
+                let lang_suffix = lyric_lang.as_deref().map_or_else(String::new, |l| format!(" [{l}]"));
+                self.download.last_completed = Some(format!("{artist} - {title}{lang_suffix}{suffix}"));
+                self.download.last_error = None;
+                self.browser.refresh();
+                let mp3_p = PathBuf::from(mp3_path);
+                // Sorted insert that preserves playing/selected cursors
+                // by path identity (no display/cursor jump mid-playback).
+                self.playlist.insert_sorted(mp3_p);
             }
-            Err(e) => {
-                self.set_toast(format!("Cover embed failed: python3 not available ({e})"));
+            DownloadEvent::Error { seq, message } => {
+                if let Some(s) = seq {
+                    if s != self.download.download_seq {
+                        return;
+                    }
+                    self.download.is_downloading = false;
+                } else {
+                    self.download.is_searching = false;
+                }
+                self.download.last_error = Some(message);
             }
         }
     }
@@ -648,6 +615,148 @@ mod tests {
             assert_eq!(app.download.selected_cover, None);
 
             let _ = std::fs::remove_file(&cached);
+        }
+    }
+
+    #[test]
+    fn test_stale_search_and_download_events_are_ignored() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.search_seq = 2;
+            app.download.is_searching = true;
+            // Send stale seq=1 search results via downloader test helper
+            app.handle_download_event(DownloadEvent::SearchResults { seq: 1, items: vec![] });
+            assert!(app.download.is_searching, "stale search event must not clear is_searching");
+
+            // Stale cancelled download error (seq=1) must not clobber active download (seq=2)
+            app.download.download_seq = 2;
+            app.download.is_downloading = true;
+            app.handle_download_event(DownloadEvent::Error { seq: Some(1), message: "old error".into() });
+            assert!(app.download.is_downloading, "old download error must not cancel new download");
+            assert!(app.download.last_error.is_none());
+        }
+    }
+
+    #[test]
+    fn test_image_stage_failed_clears_crop_staging_flag() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.form_seq = 3;
+            app.download.crop_staging = true;
+            app.handle_download_event(DownloadEvent::ImageStageFailed {
+                seq: 3,
+                message: "Download failed".into(),
+            });
+            assert!(!app.download.crop_staging);
+            assert!(app.toast_text().is_some());
+        }
+    }
+
+    #[test]
+    fn test_start_metadata_download_blocks_concurrent_download() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.show_metadata_form = true;
+            app.download.is_downloading = true;
+            app.download.active_title = "First".into();
+            app.download.form_title = "Second".into();
+            app.start_metadata_download();
+            assert_eq!(app.download.active_title, "First");
+            assert!(app.download.show_metadata_form, "form stays open when blocked");
+        }
+    }
+
+    #[test]
+    fn test_stale_search_error_and_download_error_preserve_active_search() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.search_seq = 2;
+            app.download.is_searching = true;
+            app.download.download_seq = 2;
+            app.download.is_downloading = true;
+
+            // (a) Stale SearchError (seq=1 when search_seq=2) must be ignored.
+            app.handle_download_event(DownloadEvent::SearchError {
+                seq: 1,
+                message: "stale search error".into(),
+            });
+            assert!(app.download.is_searching);
+            assert!(app.download.last_error.is_none());
+
+            // (b) Active download Error (seq=Some(2)) must NOT clear active is_searching spinner.
+            app.handle_download_event(DownloadEvent::Error {
+                seq: Some(2),
+                message: "download failed".into(),
+            });
+            assert!(!app.download.is_downloading);
+            assert!(app.download.is_searching, "download error must preserve active search spinner");
+            assert_eq!(app.download.last_error.as_deref(), Some("download failed"));
+
+            // Matching SearchError (seq=2) clears is_searching and records error.
+            app.handle_download_event(DownloadEvent::SearchError {
+                seq: 2,
+                message: "current search error".into(),
+            });
+            assert!(!app.download.is_searching);
+            assert_eq!(app.download.last_error.as_deref(), Some("current search error"));
+        }
+    }
+
+    #[test]
+    fn test_stale_cover_results_after_cycling_cover_source_ignored() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.view_mode = crate::app::ViewMode::Extensions;
+            app.download.show_metadata_form = true;
+            app.download.form_field_idx = 5;
+            app.download.cover_source = "itunes".into();
+            app.download.cover_seq = 1;
+            app.download.is_cover_loading = true;
+
+            // Press 's' to cycle cover_source from "itunes" -> "youtube".
+            crate::input::handle_key(&mut app, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+            assert_eq!(app.download.cover_source, "youtube");
+            assert_eq!(app.download.cover_seq, 2);
+            assert!(!app.download.is_cover_loading);
+
+            // Stale CoverResults with seq=1 must be ignored.
+            app.handle_download_event(DownloadEvent::CoverResults {
+                seq: 1,
+                items: vec![CoverCandidate {
+                    source: "itunes".into(),
+                    artist: "A".into(),
+                    title: "T".into(),
+                    album: "Alb".into(),
+                    year: String::new(),
+                    cover_url: "https://example.com/stale.jpg".into(),
+                    score: 99.0,
+                    cached_path: None,
+                }],
+            });
+            assert!(app.download.cover_candidates.is_empty(), "stale CoverResults must be ignored");
+            assert!(app.download.selected_cover.is_none());
+            assert_eq!(app.download.cover_picker_selected, 0);
+        }
+    }
+
+    #[test]
+    fn test_open_metadata_form_with_youtube_cover_source_does_not_search_covers() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.download.cover_source = "youtube".into();
+            app.open_metadata_form(
+                "https://youtu.be/abc".into(),
+                "Song".into(),
+                "Artist".into(),
+                None,
+                None,
+                Some(true),
+                vec![],
+                180,
+            );
+            assert!(!app.download.is_cover_loading, "youtube cover source must not start cover search");
+            assert!(app.download.cover_candidates.is_empty());
         }
     }
 }

@@ -14,6 +14,10 @@ use std::{
 use id3::TagLike;
 
 fn sidecar_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = std::env::var_os("LYRA_GENRES_FILE") {
+        return Some(PathBuf::from(p));
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -61,6 +65,14 @@ impl GenreDB {
         }
     }
 
+    /// Explicit-path loader for unit tests (mirrors [`GenreDB::load`]).
+    #[cfg(test)]
+    pub fn load_from(path: &Path) -> Self {
+        let mut db = Self::new_empty_for_tests();
+        db.reload_sidecar_from(path);
+        db
+    }
+
     pub fn load() -> Self {
         let mut db = Self {
             sidecar: HashMap::new(),
@@ -85,13 +97,9 @@ impl GenreDB {
         out
     }
 
-    /// Re-reads the sidecar file (picks up external edits, e.g. from
-    /// `lyra tag-genre` / `lyra fill-genres` while the TUI runs).
-    pub fn reload_sidecar(&mut self) {
+    /// Re-reads the sidecar file from an explicit path.
+    fn reload_sidecar_from(&mut self, path: &Path) {
         self.sidecar.clear();
-        let Some(path) = sidecar_path() else {
-            return;
-        };
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
@@ -116,6 +124,15 @@ impl GenreDB {
             if !genres.is_empty() {
                 self.sidecar.insert(k, genres);
             }
+        }
+    }
+
+    /// Re-reads the sidecar file (picks up external edits, e.g. from
+    /// `lyra tag-genre` / `lyra fill-genres` while the TUI runs).
+    pub fn reload_sidecar(&mut self) {
+        self.sidecar.clear();
+        if let Some(path) = sidecar_path() {
+            self.reload_sidecar_from(&path);
         }
     }
 
@@ -357,14 +374,25 @@ impl GenreDB {
         Ok(())
     }
 
-    /// Persists the in-memory sidecar map to `genres.json`.
-    fn save_sidecar(&self) {
-        if let Some(path) = sidecar_path() {
-            if let Some(parent) = path.parent() {
+    /// Persists the in-memory sidecar map to an explicit `genres.json` path.
+    fn save_sidecar_to(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let json_text = serde_json::to_string_pretty(&self.sidecar).unwrap_or_default();
-            let _ = std::fs::write(path, json_text);
+        }
+        let json_text = serde_json::to_string_pretty(&self.sidecar).unwrap_or_default();
+        let _ = std::fs::write(path, json_text);
+    }
+
+    /// Persists the in-memory sidecar map to `genres.json`.
+    fn save_sidecar(&self) {
+        #[cfg(test)]
+        if std::env::var_os("LYRA_GENRES_FILE").is_none() {
+            return;
+        }
+        if let Some(path) = sidecar_path() {
+            self.save_sidecar_to(&path);
         }
     }
 
@@ -520,23 +548,14 @@ mod tests {
         let dir = std::env::temp_dir().join("lyra-genre-test");
         let lyra_dir = dir.join("lyra");
         let _ = std::fs::create_dir_all(&lyra_dir);
-        std::fs::write(lyra_dir.join("genres.json"), r#"{"song": ["side-a", "side-b"], "stray": "x", "bad": 42}"#).unwrap();
+        let genres_file = lyra_dir.join("genres.json");
+        std::fs::write(&genres_file, r#"{"song": ["side-a", "side-b"], "stray": "x", "bad": 42}"#).unwrap();
 
-        // Point XDG_CONFIG_HOME at our temp dir (restored afterwards).
-        let old = std::env::var_os("XDG_CONFIG_HOME");
-        unsafe {
-            std::env::set_var("XDG_CONFIG_HOME", &dir);
-        }
-
-        let mut db = GenreDB::load();
+        let mut db = GenreDB::load_from(&genres_file);
         assert_eq!(db.genres_for(Path::new("song")), vec!["side-a", "side-b"]);
         assert!(db.genres_for(Path::new("untagged")).is_empty());
         assert!(db.matches(Path::new("song"), "SIDE-A"));
 
-        match old {
-            Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
-            None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -644,6 +663,32 @@ mod tests {
         assert_eq!(rec.len(), 2);
         assert!(rec.contains(&"Anime".to_string()));
         assert!(rec.contains(&"Chill".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_sidecar_skips_real_user_config_in_tests_and_writes_explicit_path() {
+        let dir = std::env::temp_dir().join(format!("lyra_genre_hermetic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let explicit = dir.join("genres.json");
+
+        let mut db = GenreDB::new_empty_for_tests();
+        db.sidecar.insert("/tmp/a.mp3".into(), vec!["Lo-Fi".into()]);
+
+        // Explicit-path helper writes JSON cleanly without touching ~/.config/lyra/genres.json
+        db.save_sidecar_to(&explicit);
+        let text = std::fs::read_to_string(&explicit).unwrap();
+        assert!(text.contains("Lo-Fi"));
+
+        // Default save_sidecar() must be a no-op under #[cfg(test)] when LYRA_GENRES_FILE is unset
+        assert!(std::env::var_os("LYRA_GENRES_FILE").is_none());
+        let real_before = sidecar_path().and_then(|p| std::fs::read(&p).ok());
+        db.sidecar.insert("/tmp/never_written_sentinel.mp3".into(), vec!["TestOnly".into()]);
+        db.save_sidecar();
+        let real_after = sidecar_path().and_then(|p| std::fs::read(&p).ok());
+        assert_eq!(real_before, real_after, "save_sidecar() must not mutate real genres.json in tests");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -85,8 +85,16 @@ pub struct DownloadRequest {
 #[derive(Debug, Clone)]
 pub enum DownloadEvent {
     Searching,
-    SearchResults(Vec<SearchItem>),
+    SearchResults {
+        seq: u64,
+        items: Vec<SearchItem>,
+    },
+    SearchError {
+        seq: u64,
+        message: String,
+    },
     InfoLoaded {
+        seq: u64,
         url: String,
         title: String,
         artist: String,
@@ -106,6 +114,7 @@ pub enum DownloadEvent {
     /// Subtitle availability for the form's Lyrics row
     /// (probed in background when the metadata form opens).
     LyricsProbe {
+        seq: u64,
         /// Preferred provider for this result: "lrclib" or "youtube".
         source: String,
         has_manual: bool,
@@ -116,18 +125,32 @@ pub enum DownloadEvent {
     /// A remote cover image was staged to the local disk cache
     /// for crop editing (prefetch had missed it).
     ImageStaged {
+        seq: u64,
         path: String,
     },
+    /// Staging a remote cover image for crop editing failed.
+    ImageStageFailed {
+        seq: u64,
+        message: String,
+    },
     CoverLoading,
-    CoverResults(Vec<CoverCandidate>),
+    CoverResults {
+        seq: u64,
+        items: Vec<CoverCandidate>,
+    },
     Progress {
+        seq: u64,
         percent: f32,
         speed: String,
         eta: String,
         stage: String,
     },
-    Status(String),
+    Status {
+        seq: u64,
+        stage: String,
+    },
     Completed {
+        seq: u64,
         title: String,
         artist: String,
         mp3_path: String,
@@ -136,7 +159,10 @@ pub enum DownloadEvent {
         lyric_lang: Option<String>,
         cover_source: Option<String>,
     },
-    Error(String),
+    Error {
+        seq: Option<u64>,
+        message: String,
+    },
 }
 
 #[cfg(test)]

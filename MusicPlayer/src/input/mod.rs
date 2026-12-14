@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
-use crate::app::{App, PlaylistIoModal, PlaylistIoMode, ThemePickerModal, LyricSearchModal, ViewMode};
+use crate::app::{App, PlaylistIoModal, PlaylistIoMode, ThemePickerModal, ViewMode};
 use crate::playlist::{export_m3u, load_m3u};
 
 #[cfg(feature = "download")]
@@ -234,168 +234,76 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
         return true;
     }
 
-    // Dedicated handler for Extensions ViewMode (runs active interactive extension)
-    #[cfg(feature = "download")]
-    if app.view_mode == ViewMode::Extensions {
-        let is_download_enabled = app
-            .plugins
-            .iter()
-            .find(|p| p.plugin_id() == Some(crate::plugin::PluginId::Download))
-            .map(|p| p.enabled && !p.is_removed)
-            .unwrap_or(true);
-        if is_download_enabled {
-            return download::handle_download_key(app, event);
-        }
-    }
-
-    // Browser action modal (new album, rename album, edit track ID3, move track) owns all keys while active
-    if app.view_mode == ViewMode::Browser && app.browser_modal.is_some() {
-        return app.handle_browser_modal_key(event);
-    }
-
-    // Search Mode (Playlist / Browser)
-    if app.is_searching {
+    // Playlist import/export modal input handling.
+    if app.playlist_io_modal.is_some() {
         let has_ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let has_alt = event.modifiers.contains(KeyModifiers::ALT);
-
+        if has_alt {
+            return true;
+        }
         if has_ctrl {
             match event.code {
+                KeyCode::Char('c') | KeyCode::Char('C') => {
+                    app.playlist_io_modal = None;
+                }
                 KeyCode::Char('u') | KeyCode::Char('U') => {
-                    app.search_query.clear();
+                    if let Some(modal) = &mut app.playlist_io_modal {
+                        modal.input.clear();
+                    }
                 }
                 KeyCode::Char('w') | KeyCode::Char('W') => {
-                    delete_last_word(&mut app.search_query);
-                }
-                KeyCode::Char('c') | KeyCode::Char('C') => {
-                    app.is_searching = false;
-                    app.search_query.clear();
+                    if let Some(modal) = &mut app.playlist_io_modal {
+                        delete_last_word(&mut modal.input);
+                    }
                 }
                 _ => {}
             }
             return true;
         }
-
-        if has_alt {
-            return true;
-        }
-
-        match event.code {
-            KeyCode::Esc => {
-                app.is_searching = false;
-                app.search_query.clear();
-            }
-            KeyCode::Enter => {
-                app.on_enter();
-            }
-            KeyCode::Backspace => {
-                app.search_query.pop();
-            }
-            KeyCode::Up => app.previous(),
-            KeyCode::Down => app.next(),
-            KeyCode::PageUp => app.page_up(),
-            KeyCode::PageDown => app.page_down(),
-            KeyCode::Char(c) => {
-                app.search_query.push(c);
-            }
-            _ => {}
-        }
-        return true;
-    }
-
-    let has_ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
-    let has_alt = event.modifiers.contains(KeyModifiers::ALT);
-
-    // Ctrl+C quits application cleanly from normal mode
-    if has_ctrl && (event.code == KeyCode::Char('c') || event.code == KeyCode::Char('C')) {
-        return false;
-    }
-
-    // Replay current track (Ctrl+r or capital R)
-    if (has_ctrl && (event.code == KeyCode::Char('r') || event.code == KeyCode::Char('R')))
-        || (!has_ctrl && !has_alt && event.code == KeyCode::Char('R'))
-    {
-        app.replay_current_track();
-        return true;
-    }
-
-    // Ctrl+V cycles visualizer color.
-    if has_ctrl && event.code == KeyCode::Char('v') {
-        let colors = ["accent", "cyan", "green", "magenta", "yellow", "rainbow"];
-        let cur = app.visualizer_color.as_deref().unwrap_or("accent");
-        let idx = colors.iter().position(|&s| s == cur).unwrap_or(0);
-        let next = colors[(idx + 1) % colors.len()];
-        app.visualizer_color = Some(next.to_string());
-        app.visualizer = true;
-        app.set_toast(format!("Visualizer color: {}", next));
-        return true;
-    }
-
-    // Ctrl+B cycles visualizer style.
-    if has_ctrl && event.code == KeyCode::Char('b') {
-        let styles = ["bars", "wave", "dual", "spectrum", "dots"];
-        let cur = app.visualizer_style.as_deref().unwrap_or("bars");
-        let idx = styles.iter().position(|&s| s == cur).unwrap_or(0);
-        let next = styles[(idx + 1) % styles.len()];
-        app.visualizer_style = Some(next.to_string());
-        app.visualizer = true;
-        app.set_toast(format!("Visualizer style: {}", next));
-        return true;
-    }
-
-    // If Alt or Ctrl is held in Normal Mode, do not trigger single-key shortcuts
-    // (e.g. Alt+Z is Unikey toggle, Ctrl+Z, Ctrl+S, etc.)
-    if has_ctrl || has_alt {
-        return true;
-    }
-
-    // Playlist import/export modal input handling.
-    if let Some(modal) = &mut app.playlist_io_modal {
-        match event.code {
-            KeyCode::Esc => {
-                app.playlist_io_modal = None;
-                return true;
-            }
-            KeyCode::Enter => {
-                let path = PathBuf::from(modal.input.trim());
-                match modal.mode {
-                    PlaylistIoMode::Import => {
-                        let songs = load_m3u(&path);
-                        if songs.is_empty() {
-                            app.set_toast("Playlist import: no valid tracks found".to_string());
-                        } else {
-                            let n = songs.len();
-                            app.playlist.songs = songs;
-                            app.playlist.selected = 0;
-                            app.set_toast(format!("Playlist imported: {n} tracks"));
-                        }
-                    }
-                    PlaylistIoMode::Export => {
-                        match export_m3u(&app.playlist.songs, &path) {
-                            Ok(n) => app.set_toast(format!("Playlist exported: {} tracks → {}", n, path.display())),
-                            Err(e) => app.set_toast(format!("Playlist export failed: {e}")),
-                        }
-                    }
+        if let Some(modal) = &mut app.playlist_io_modal {
+            match event.code {
+                KeyCode::Esc => {
+                    app.playlist_io_modal = None;
                 }
-                app.playlist_io_modal = None;
-                return true;
+                KeyCode::Enter => {
+                    let path = PathBuf::from(modal.input.trim());
+                    match modal.mode {
+                        PlaylistIoMode::Import => {
+                            let songs = load_m3u(&path);
+                            if songs.is_empty() {
+                                app.set_toast("Playlist import: no valid tracks found".to_string());
+                            } else {
+                                let n = songs.len();
+                                app.playlist.songs = songs;
+                                app.playlist.selected = 0;
+                                app.set_toast(format!("Playlist imported: {n} tracks"));
+                            }
+                        }
+                        PlaylistIoMode::Export => {
+                            match export_m3u(&app.playlist.songs, &path) {
+                                Ok(n) => app.set_toast(format!("Playlist exported: {} tracks → {}", n, path.display())),
+                                Err(e) => app.set_toast(format!("Playlist export failed: {e}")),
+                            }
+                        }
+                    }
+                    app.playlist_io_modal = None;
+                }
+                KeyCode::Backspace => {
+                    modal.input.pop();
+                }
+                KeyCode::Tab => {
+                    modal.mode = match modal.mode {
+                        PlaylistIoMode::Import => PlaylistIoMode::Export,
+                        PlaylistIoMode::Export => PlaylistIoMode::Import,
+                    };
+                }
+                KeyCode::Char(c) => {
+                    modal.input.push(c);
+                }
+                _ => {}
             }
-            KeyCode::Backspace => {
-                modal.input.pop();
-                return true;
-            }
-            KeyCode::Tab => {
-                modal.mode = match modal.mode {
-                    PlaylistIoMode::Import => PlaylistIoMode::Export,
-                    PlaylistIoMode::Export => PlaylistIoMode::Import,
-                };
-                return true;
-            }
-            KeyCode::Char(c) => {
-                modal.input.push(c);
-                return true;
-            }
-            _ => return true,
         }
+        return true;
     }
 
     // Theme picker modal input handling.
@@ -454,9 +362,16 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
         match event.code {
             KeyCode::Esc => {
                 app.lyric_search_modal = None;
+                #[cfg(feature = "download")]
+                {
+                    app.lyric_search_rx = None;
+                }
                 return true;
             }
             KeyCode::Enter => {
+                if modal.is_loading {
+                    return true;
+                }
                 // Confirm: download selected lyrics
                 let selected = modal.results.get(modal.selected).cloned();
                 let song_path = modal.song_path.clone();
@@ -486,6 +401,124 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
             }
             _ => return true,
         }
+    }
+
+    // Dedicated handler for Extensions ViewMode (runs active interactive extension)
+    #[cfg(feature = "download")]
+    if app.view_mode == ViewMode::Extensions {
+        let is_download_enabled = app
+            .plugins
+            .iter()
+            .find(|p| p.plugin_id() == Some(crate::plugin::PluginId::Download))
+            .map(|p| p.enabled && !p.is_removed)
+            .unwrap_or(true);
+        if is_download_enabled {
+            return download::handle_download_key(app, event);
+        }
+    }
+
+    // Browser action modal (new album, rename album, edit track ID3, move track) owns all keys while active
+    if app.view_mode == ViewMode::Browser && app.browser_modal.is_some() {
+        return app.handle_browser_modal_key(event);
+    }
+
+    // Search Mode (Playlist / Browser)
+    if app.is_searching {
+        let has_ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+        let has_alt = event.modifiers.contains(KeyModifiers::ALT);
+
+        if has_ctrl {
+            match event.code {
+                KeyCode::Char('u') | KeyCode::Char('U') => {
+                    app.search_query.clear();
+                    app.snap_selection_to_filter();
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') => {
+                    delete_last_word(&mut app.search_query);
+                    app.snap_selection_to_filter();
+                }
+                KeyCode::Char('c') | KeyCode::Char('C') => {
+                    app.is_searching = false;
+                    app.search_query.clear();
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        if has_alt {
+            return true;
+        }
+
+        match event.code {
+            KeyCode::Esc => {
+                app.is_searching = false;
+                app.search_query.clear();
+            }
+            KeyCode::Enter => {
+                app.on_enter();
+            }
+            KeyCode::Backspace => {
+                app.search_query.pop();
+                app.snap_selection_to_filter();
+            }
+            KeyCode::Up => app.previous(),
+            KeyCode::Down => app.next(),
+            KeyCode::PageUp => app.page_up(),
+            KeyCode::PageDown => app.page_down(),
+            KeyCode::Char(c) => {
+                app.search_query.push(c);
+                app.snap_selection_to_filter();
+            }
+            _ => {}
+        }
+        return true;
+    }
+
+    let has_ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+    let has_alt = event.modifiers.contains(KeyModifiers::ALT);
+
+    // Ctrl+C quits application cleanly from normal mode
+    if has_ctrl && (event.code == KeyCode::Char('c') || event.code == KeyCode::Char('C')) {
+        return false;
+    }
+
+    // Replay current track (Ctrl+r or capital R)
+    if (has_ctrl && (event.code == KeyCode::Char('r') || event.code == KeyCode::Char('R')))
+        || (!has_ctrl && !has_alt && event.code == KeyCode::Char('R'))
+    {
+        app.replay_current_track();
+        return true;
+    }
+
+    // Ctrl+V cycles visualizer color.
+    if has_ctrl && event.code == KeyCode::Char('v') {
+        let colors = ["accent", "cyan", "green", "magenta", "yellow", "rainbow"];
+        let cur = app.visualizer_color.as_deref().unwrap_or("accent");
+        let idx = colors.iter().position(|&s| s == cur).unwrap_or(0);
+        let next = colors[(idx + 1) % colors.len()];
+        app.visualizer_color = Some(next.to_string());
+        app.visualizer = true;
+        app.set_toast(format!("Visualizer color: {}", next));
+        return true;
+    }
+
+    // Ctrl+B cycles visualizer style.
+    if has_ctrl && event.code == KeyCode::Char('b') {
+        let styles = ["bars", "wave", "dual", "spectrum", "dots"];
+        let cur = app.visualizer_style.as_deref().unwrap_or("bars");
+        let idx = styles.iter().position(|&s| s == cur).unwrap_or(0);
+        let next = styles[(idx + 1) % styles.len()];
+        app.visualizer_style = Some(next.to_string());
+        app.visualizer = true;
+        app.set_toast(format!("Visualizer style: {}", next));
+        return true;
+    }
+
+    // If Alt or Ctrl is held in Normal Mode, do not trigger single-key shortcuts
+    // (e.g. Alt+Z is Unikey toggle, Ctrl+Z, Ctrl+S, etc.)
+    if has_ctrl || has_alt {
+        return true;
     }
 
     // Normal Mode
@@ -710,27 +743,7 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
 
         // Lyric search (opens on `g`; searches LRCLIB for synced lyrics).
         KeyCode::Char('g') => {
-            let song_path = app.get_selected_path();
-            let artist = song_path.as_ref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            let title = song_path.as_ref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            
-            // Call Python lyric-search API via App method
-            let results = app.fetch_lyrics_from_api(&artist, &title);
-            
-            app.lyric_search_modal = Some(LyricSearchModal {
-                query: format!("{} - {}", artist, title),
-                results,
-                selected: 0,
-                song_path,
-            });
+            app.start_lyric_search();
         }
 
         // Reload theme preset from config.toml (e.g. after the theme-packs
@@ -999,6 +1012,82 @@ mod tests {
                 }
                 _ => panic!("Expected NewAlbum modal to remain active"),
             }
+        }
+    }
+
+    #[test]
+    fn test_playlist_io_modal_accepts_capital_r_and_ctrl_c_cancels_instead_of_quitting() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.playlist_io_modal = Some(PlaylistIoModal {
+                mode: PlaylistIoMode::Export,
+                input: String::new(),
+            });
+            let cont_r = handle_key(&mut app, KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+            assert!(cont_r);
+            assert_eq!(app.playlist_io_modal.as_ref().unwrap().input, "R");
+
+            let cont_ctrl_c = handle_key(&mut app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            assert!(cont_ctrl_c, "Ctrl+C inside modal must close modal, not quit app");
+            assert!(app.playlist_io_modal.is_none());
+        }
+    }
+
+    #[test]
+    fn test_search_typing_snaps_selection() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let s0 = temp_dir.join("Alpha.mp3");
+            let s1 = temp_dir.join("Beta.mp3");
+            let s2 = temp_dir.join("Gamma.mp3");
+            app.playlist.set_songs(vec![s0.clone(), s1, s2.clone()]);
+            app.playlist.selected = 0;
+
+            handle_key(&mut app, KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+            for c in "gamma".chars() {
+                handle_key(&mut app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
+            assert_eq!(app.playlist.selected, 2);
+
+            // Clearing query with Ctrl+U keeps valid selection; typing "alpha" snaps to 0
+            handle_key(&mut app, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            assert_eq!(app.search_query, "");
+            for c in "alpha".chars() {
+                handle_key(&mut app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
+            assert_eq!(app.playlist.selected, 0);
+
+            // Backspace back to "a" keeps 0 (Alpha matches "a")
+            handle_key(&mut app, KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            assert_eq!(app.playlist.selected, 0);
+        }
+    }
+
+    #[cfg(feature = "download")]
+    #[test]
+    fn test_lyric_search_esc_drops_receiver_and_prevents_delayed_error_toast() {
+        use std::sync::mpsc;
+        use crate::app::LyricSearchModal;
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let (tx, rx) = mpsc::channel();
+            app.lyric_search_rx = Some(rx);
+            app.lyric_search_modal = Some(LyricSearchModal {
+                query: "Artist - Song".into(),
+                results: vec![],
+                selected: 0,
+                song_path: None,
+                is_loading: true,
+            });
+
+            handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(app.lyric_search_modal.is_none());
+            assert!(app.lyric_search_rx.is_none());
+
+            // Late error from cancelled request cannot reach app or pop a toast
+            let _ = tx.send(Err("late network error".into()));
+            app.check_lyric_search_events();
+            assert!(app.toast_text().is_none());
         }
     }
 }

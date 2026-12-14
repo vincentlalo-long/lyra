@@ -13,7 +13,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     };
     let screen = frame.area();
     let popup_w: u16 = 60u16.min(screen.width.saturating_sub(4));
-    let popup_h: u16 = ((modal.results.len() + 6).min(18).min(screen.height.saturating_sub(4) as usize)) as u16;
+    let popup_h: u16 = ((modal.results.len() + 8).min(20).min(screen.height.saturating_sub(2) as usize)) as u16;
 
     let v_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -73,7 +73,11 @@ pub fn render(frame: &mut Frame, app: &App) {
     ]));
     lines.push(Line::raw(""));
 
-    if modal.results.is_empty() {
+    if modal.is_loading {
+        lines.push(Line::from(vec![
+            Span::styled("Searching LRCLIB...", Style::default().fg(app.theme.muted)),
+        ]));
+    } else if modal.results.is_empty() {
         lines.push(Line::from(vec![
             Span::styled("No results found.", Style::default().fg(app.theme.muted)),
         ]));
@@ -83,7 +87,17 @@ pub fn render(frame: &mut Frame, app: &App) {
         ]));
         lines.push(Line::raw(""));
 
-        for (i, result) in modal.results.iter().enumerate() {
+        let max_results = (inner.height as usize).saturating_sub(6).max(1);
+        let scroll = if modal.results.len() > max_results {
+            modal
+                .selected
+                .saturating_sub(max_results - 1)
+                .min(modal.results.len() - max_results)
+        } else {
+            0
+        };
+
+        for (i, result) in modal.results.iter().enumerate().skip(scroll).take(max_results) {
             let is_selected = i == modal.selected;
             let prefix = if is_selected {
                 "▸ "
@@ -102,10 +116,16 @@ pub fn render(frame: &mut Frame, app: &App) {
                 " [plain]"
             };
 
+            let label = if result.album.is_empty() {
+                format!("{} - {} ({}s){}", result.artist, result.title, result.duration, synced_tag)
+            } else {
+                format!("{} - {} [{}] ({}s){}", result.artist, result.title, result.album, result.duration, synced_tag)
+            };
+
             lines.push(Line::from(vec![
                 Span::styled(prefix, prefix_style),
                 Span::styled(
-                    format!("{}{} - {} ({}s){}", result.artist, result.title, result.album, result.duration, synced_tag),
+                    label,
                     if is_selected {
                         Style::default().fg(app.theme.warning).add_modifier(Modifier::BOLD)
                     } else {
@@ -131,4 +151,53 @@ pub fn render(frame: &mut Frame, app: &App) {
         .block(block)
         .style(Style::default().bg(app.theme.selected_bg));
     frame.render_widget(paragraph, popup_area);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use ratatui::{backend::TestBackend, Terminal};
+    use crate::app::{App, LyricSearchModal, LyricSearchResult};
+
+    fn buffer_text(term: &Terminal<TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let area = buf.area;
+        (0..area.height)
+            .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_lyric_search_renders_separator_and_selected_song() {
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            app.lyric_search_modal = Some(LyricSearchModal {
+                query: "A B".into(),
+                results: vec![LyricSearchResult {
+                    artist: "A".into(),
+                    title: "B".into(),
+                    album: "C".into(),
+                    duration: 180,
+                    lyrics: "[00:01.00] hello".into(),
+                    synced: true,
+                }],
+                selected: 0,
+                song_path: Some(PathBuf::from("/tmp/song.mp3")),
+                is_loading: false,
+            });
+
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| super::render(f, &app)).unwrap();
+            let text = buffer_text(&term);
+            assert!(
+                text.contains("A - B"),
+                "lyric search must render 'A - B', got:\n{text}"
+            );
+            assert!(
+                text.contains("Selected song:"),
+                "lyric search must render 'Selected song:', got:\n{text}"
+            );
+        }
+    }
 }

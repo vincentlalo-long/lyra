@@ -350,10 +350,11 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let used_width = bar_count * bar_width + bar_count.saturating_sub(1) * bar_gap;
     let left_pad = columns.saturating_sub(used_width) / 2;
 
+    let is_playing = !app.audio.is_paused && app.current_playing_path.is_some();
     let heights = viz_heights(
         style,
         app.visualizer_phase,
-        !app.audio.is_paused,
+        is_playing,
         bar_count,
         draw_h as u16,
     );
@@ -414,10 +415,10 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     // Header bar with status and controls
-    let (status_icon, status_label, status_color) = if app.audio.is_paused {
-        ("󰏤 ", "paused", app.theme.warning)
-    } else {
+    let (status_icon, status_label, status_color) = if is_playing {
         ("● ", "live", app.theme.success)
+    } else {
+        ("󰏤 ", "paused", app.theme.warning)
     };
 
     let title_style_color = match color_preset {
@@ -527,6 +528,34 @@ mod tests {
                 heights[i], heights[mirror],
                 "Dual style must be symmetrical at index {} vs {}",
                 i, mirror
+            );
+        }
+    }
+
+    #[test]
+    fn test_visualizer_shows_paused_when_no_track_loaded() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let temp_dir = std::env::temp_dir();
+        if let Ok(app) = App::new(&temp_dir) {
+            // Startup state: audio.is_paused == false, current_playing_path == None.
+            assert!(!app.audio.is_paused);
+            assert!(app.current_playing_path.is_none());
+
+            let mut term = Terminal::new(TestBackend::new(72, 8)).unwrap();
+            term.draw(|frame| {
+                render(frame, &app, frame.area());
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let top_row: String = (0..72).map(|x| buf[(x, 0)].symbol()).collect();
+            assert!(
+                top_row.contains("paused"),
+                "visualizer header must show 'paused' when no track is playing, got: {top_row}"
+            );
+            assert!(
+                !top_row.contains("live"),
+                "visualizer header must not show 'live' when no track is playing, got: {top_row}"
             );
         }
     }

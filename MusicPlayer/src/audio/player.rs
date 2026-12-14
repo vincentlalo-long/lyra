@@ -132,4 +132,9 @@ impl AudioPlayer {
             self.sink.empty()
         }
     }
+
+    #[cfg(test)]
+    pub fn mark_finished_for_tests(&mut self) {
+        self.has_started = true;
+    }
 }

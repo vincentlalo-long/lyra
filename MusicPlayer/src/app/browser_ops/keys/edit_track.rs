@@ -1,6 +1,6 @@
 //! Keys for the EditTrack modal.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use id3::TagLike;
@@ -237,43 +237,26 @@ impl App {
                     if let Err(e) = tag.write_to_path(&target_file, id3::Version::Id3v24) {
                         self.set_toast(format!("Failed to write ID3 tags: {e}"));
                     } else {
-                        let mut final_path = target_file.clone();
                         let wanted = file_name.trim();
                         let current = target_file
                             .file_name()
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_default();
-                        if !wanted.is_empty() && wanted != current {
-                            // Keep the .mp3 extension when omitted.
-                            let wanted_name = if std::path::Path::new(wanted).extension().is_some()
-                            {
-                                wanted.to_string()
-                            } else {
-                                format!("{wanted}.mp3")
-                            };
-                            if let Some(parent) = target_file.parent() {
-                                let dest = parent.join(&wanted_name);
-                                match std::fs::rename(&target_file, &dest) {
-                                    Ok(_) => {
-                                        self.remap_track_path(&target_file, &dest);
-                                        final_path = dest;
-                                    }
-                                    Err(e) => {
-                                        self.set_toast(format!(
-                                            "Tags saved, but rename failed: {e}"
-                                        ));
-                                        self.meta_cache.remove(&target_file);
-                                        let _ = self.song_meta(&target_file);
-                                        self.browser.refresh();
-                                        return;
-                                    }
-                                }
+                        let rename_res = if !wanted.is_empty() && wanted != current {
+                            self.try_rename_track(&target_file, wanted)
+                        } else {
+                            Ok(target_file.clone())
+                        };
+                        let (final_path, toast) = match rename_res {
+                            Ok(path) => {
+                                (path, format!("󰄬 Updated metadata for: {}", title.trim()))
                             }
-                        }
+                            Err(err_toast) => (target_file.clone(), err_toast),
+                        };
                         self.meta_cache.remove(&final_path);
                         let _ = self.song_meta(&final_path);
                         self.browser.refresh();
-                        self.set_toast(format!("󰄬 Updated metadata for: {}", title.trim()));
+                        self.set_toast(toast);
                     }
                 }
             }
@@ -288,5 +271,48 @@ impl App {
                 });
             }
         }
+    }
+
+    /// Validates `wanted` as a sibling file name and renames `target_file`
+    /// along with any companion `.lrc` file, updating in-memory references.
+    fn try_rename_track(&mut self, target_file: &Path, wanted: &str) -> Result<PathBuf, String> {
+        let is_bad_name = |name: &str| {
+            name.is_empty()
+                || name.contains('/')
+                || name.contains('\\')
+                || Path::new(name)
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        };
+        if is_bad_name(wanted) {
+            return Err("Invalid file name (path separators not allowed)".to_string());
+        }
+        let wanted_name = if Path::new(wanted).extension().is_some() {
+            wanted.to_string()
+        } else {
+            format!("{wanted}.mp3")
+        };
+        if is_bad_name(&wanted_name) {
+            return Err("Invalid file name (path separators not allowed)".to_string());
+        }
+        let Some(parent) = target_file.parent() else {
+            return Ok(target_file.to_path_buf());
+        };
+        let dest = parent.join(&wanted_name);
+        if dest == target_file {
+            return Ok(target_file.to_path_buf());
+        }
+        if dest.exists() {
+            return Err("Target file already exists".to_string());
+        }
+        std::fs::rename(target_file, &dest)
+            .map_err(|e| format!("Tags saved, but rename failed: {e}"))?;
+        let old_lrc = target_file.with_extension("lrc");
+        let new_lrc = dest.with_extension("lrc");
+        if old_lrc.is_file() && !new_lrc.exists() {
+            let _ = std::fs::rename(&old_lrc, &new_lrc);
+        }
+        self.remap_track_path(target_file, &dest);
+        Ok(dest)
     }
 }

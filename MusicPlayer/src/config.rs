@@ -23,16 +23,12 @@ pub struct FileConfig {
     /// Theme preset name: "mocha" (default), "gruvbox", "tokyo-night",
     /// "dracula", "nord", "latte".
     pub theme: Option<String>,
-    /// Auto-embed cover art into ID3 after download (requires mutagen).
-    pub cover_embed: Option<bool>,
     /// Audio visualizer enabled.
     pub visualizer: Option<bool>,
     /// Visualizer color preset name: "accent", "cyan", "green", "magenta", "yellow", "rainbow".
     pub visualizer_color: Option<String>,
     /// Visualizer style: "bars", "wave", "dual".
     pub visualizer_style: Option<String>,
-    /// Auto-download lyrics via LRCLIB after download completes.
-    pub lyric_download: Option<bool>,
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -89,16 +85,12 @@ pub struct Config {
     pub search_source: Option<String>,
     /// Theme preset name, if present.
     pub theme: Option<String>,
-    /// Auto-embed cover art into ID3 after download.
-    pub cover_embed: bool,
     /// Audio visualizer enabled.
     pub visualizer: bool,
     /// Visualizer color preset name.
     pub visualizer_color: Option<String>,
     /// Visualizer style: "bars", "wave", "dual".
     pub visualizer_style: Option<String>,
-    /// Auto-download lyrics via LRCLIB after download completes.
-    pub lyric_download: bool,
 }
 
 impl Config {
@@ -115,11 +107,9 @@ impl Config {
             search_limit: file.search_limit,
             search_source: file.search_source,
             theme: file.theme,
-            cover_embed: file.cover_embed.unwrap_or(true),
             visualizer: file.visualizer.unwrap_or(false),
             visualizer_color: file.visualizer_color,
             visualizer_style: file.visualizer_style,
-            lyric_download: file.lyric_download.unwrap_or(false),
         }
     }
 
@@ -226,12 +216,6 @@ impl Config {
                     table.insert(key.to_string(), toml::Value::String(value.to_string()));
                 }
             }
-            // Boolean flag (auto-embed cover after download).
-            "cover_embed" => {
-                if let Ok(b) = value.parse::<bool>() {
-                    table.insert(key.to_string(), toml::Value::Boolean(b));
-                }
-            }
             // Boolean flag (audio visualizer).
             "visualizer" => {
                 if let Ok(b) = value.parse::<bool>() {
@@ -248,12 +232,6 @@ impl Config {
             "visualizer_style" => {
                 if !value.is_empty() {
                     table.insert(key.to_string(), toml::Value::String(value.to_string()));
-                }
-            }
-            // Boolean flag (auto-download lyrics after download).
-            "lyric_download" => {
-                if let Ok(b) = value.parse::<bool>() {
-                    table.insert(key.to_string(), toml::Value::Boolean(b));
                 }
             }
             _ => {}
@@ -275,11 +253,9 @@ impl Config {
             search_limit: file.search_limit,
             search_source: file.search_source,
             theme: file.theme,
-            cover_embed: file.cover_embed.unwrap_or(true),
             visualizer: file.visualizer.unwrap_or(false),
             visualizer_color: file.visualizer_color,
             visualizer_style: file.visualizer_style,
-            lyric_download: file.lyric_download.unwrap_or(false),
         }
     }
 
@@ -343,7 +319,7 @@ mod tests {
     #[test]
     fn test_toml_parsing_tolerates_comments_and_unknown_fields() {
         let ok: FileConfig = toml::from_str(
-            "# comment\nmusic_folder = \"~/Music\" # inline\nunknown_key = 1\n",
+            "# comment\nmusic_folder = \"~/Music\" # inline\nunknown_key = 1\ncover_embed = false\nlyric_download = true\n",
         )
         .unwrap();
         assert_eq!(ok.music_folder, Some("~/Music".to_string()));
@@ -377,11 +353,9 @@ mod tests {
             search_limit: None,
             search_source: None,
             theme: None,
-            cover_embed: true,
             visualizer: false,
             visualizer_color: None,
             visualizer_style: None,
-            lyric_download: false,
         };
         let (p, w) = cfg.resolve_music_folder(Some(PathBuf::from("/cli/music")));
         assert_eq!(p, PathBuf::from("/cli/music"));
@@ -396,11 +370,9 @@ mod tests {
             search_limit: None,
             search_source: None,
             theme: None,
-            cover_embed: true,
             visualizer: false,
             visualizer_color: None,
             visualizer_style: None,
-            lyric_download: false,
         };
         let (p, w) = cfg.resolve_music_folder(None);
         assert!(w.is_some());
@@ -415,11 +387,9 @@ mod tests {
             search_limit: None,
             search_source: None,
             theme: None,
-            cover_embed: true,
             visualizer: false,
             visualizer_color: None,
             visualizer_style: None,
-            lyric_download: false,
         };
         let (p, raw) = cfg.resolve_download_dir(Path::new("/fallback"));
         assert_eq!(raw, "~/Custom/Downloads");
@@ -483,11 +453,17 @@ mod tests {
         let path = dir.join("config.toml");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
-        std::fs::write(&path, "music_folder = \"/a\"\nfuture_option = \"keep-me\"\n").unwrap();
+        std::fs::write(
+            &path,
+            "music_folder = \"/a\"\nfuture_option = \"keep-me\"\ncover_embed = false\nlyric_download = true\n",
+        )
+        .unwrap();
 
         Config::save_setting_to(&path, "music_folder", "/b").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("future_option"), "unknown keys must survive saves: {text}");
+        assert!(text.contains("cover_embed = false"), "legacy keys must survive saves: {text}");
+        assert!(text.contains("lyric_download = true"), "legacy keys must survive saves: {text}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
