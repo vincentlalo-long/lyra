@@ -1057,16 +1057,19 @@ mod tests {
     #[test]
     fn test_plugin_disable_takes_effect_without_recompile() {
         if let Ok(mut app) = App::new(std::path::Path::new(".")) {
-            assert!(app.plugin_enabled(crate::plugin::PluginId::Notify));
-            // Disable notify like a user would in the Plugins view.
-            let idx = app.plugins
-                .iter()
-                .position(|p| p.plugin_id() == Some(crate::plugin::PluginId::Notify))
-                .unwrap();
-            app.plugin_selected = idx;
-            app.toggle_selected_plugin();
-            assert!(!app.plugin_enabled(crate::plugin::PluginId::Notify));
-            assert!(!app.notifications_enabled);
+            #[cfg(feature = "notify")]
+            {
+                assert!(app.plugin_enabled(crate::plugin::PluginId::Notify));
+                // Disable notify like a user would in the Plugins view.
+                let idx = app.plugins
+                    .iter()
+                    .position(|p| p.plugin_id() == Some(crate::plugin::PluginId::Notify))
+                    .unwrap();
+                app.plugin_selected = idx;
+                app.toggle_selected_plugin();
+                assert!(!app.plugin_enabled(crate::plugin::PluginId::Notify));
+                assert!(!app.notifications_enabled);
+            }
             // Lyrics layout follows its plugin.
             let lidx = app.plugins
                 .iter()

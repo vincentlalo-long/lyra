@@ -362,6 +362,10 @@ pub fn handle_key(app: &mut App, event: KeyEvent) -> bool {
         match event.code {
             KeyCode::Esc => {
                 app.lyric_search_modal = None;
+                #[cfg(feature = "download")]
+                {
+                    app.lyric_search_rx = None;
+                }
                 return true;
             }
             KeyCode::Enter => {
@@ -1056,6 +1060,34 @@ mod tests {
             // Backspace back to "a" keeps 0 (Alpha matches "a")
             handle_key(&mut app, KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
             assert_eq!(app.playlist.selected, 0);
+        }
+    }
+
+    #[cfg(feature = "download")]
+    #[test]
+    fn test_lyric_search_esc_drops_receiver_and_prevents_delayed_error_toast() {
+        use std::sync::mpsc;
+        use crate::app::LyricSearchModal;
+        let temp_dir = std::env::temp_dir();
+        if let Ok(mut app) = App::new(&temp_dir) {
+            let (tx, rx) = mpsc::channel();
+            app.lyric_search_rx = Some(rx);
+            app.lyric_search_modal = Some(LyricSearchModal {
+                query: "Artist - Song".into(),
+                results: vec![],
+                selected: 0,
+                song_path: None,
+                is_loading: true,
+            });
+
+            handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(app.lyric_search_modal.is_none());
+            assert!(app.lyric_search_rx.is_none());
+
+            // Late error from cancelled request cannot reach app or pop a toast
+            let _ = tx.send(Err("late network error".into()));
+            app.check_lyric_search_events();
+            assert!(app.toast_text().is_none());
         }
     }
 }
