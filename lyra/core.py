@@ -189,6 +189,7 @@ class LyraPipeline:
                 "noplaylist": True,
                 "quiet": True,
                 "no_warnings": True,
+                "noprogress": True,
                 "progress_hooks": [ydl_progress_hook] if self.json_mode else [],
                 "postprocessors": [
                     {

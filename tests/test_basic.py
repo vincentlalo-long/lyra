@@ -278,6 +278,32 @@ Hello &amp; world
                 res = pipe.process_url("https://youtu.be/abc", title="Song", singer="Artist", lyrics_lang="vi")
                 self.assertEqual(res["lyric_lang"], "vi")
 
+    def test_process_url_sets_noprogress_for_clean_json_pipe(self):
+        from unittest.mock import patch
+        import lyra.core as core_mod
+
+        captured = {}
+        with tempfile.TemporaryDirectory() as td:
+            class FakeYDL:
+                def __init__(self, opts):
+                    captured.update(opts)
+                    self.outtmpl = opts["outtmpl"]
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def extract_info(self, url, download=False):
+                    mp3 = self.outtmpl.replace("%(ext)s", "mp3")
+                    with open(mp3, "wb") as f:
+                        f.write(b"ID3\x03\x00\x00\x00\x00\x00\x00")
+                    return {"id": "abc", "title": "Artist - Song", "uploader": "Artist", "duration": 180}
+
+            with patch.object(core_mod.yt_dlp, "YoutubeDL", FakeYDL), \
+                 patch.object(core_mod.lrclib, "best_match", return_value=None), \
+                 patch.object(core_mod, "tag_audio_file", return_value=True):
+                pipe = core_mod.LyraPipeline(output_dir=td, no_cover_search=True, json_mode=True)
+                pipe.process_url("https://youtu.be/abc", title="Song", singer="Artist", no_lyrics=True)
+
+            self.assertTrue(captured.get("noprogress"))
+
 
 if __name__ == "__main__":
     unittest.main()

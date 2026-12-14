@@ -139,6 +139,11 @@ fn format_python_error(stderr: &str, default_msg: &str) -> String {
     }
 }
 
+/// Strips any carriage-return (`\r`) progress prefix emitted before a JSON event line.
+pub(crate) fn clean_stdout_json_line(raw: &str) -> &str {
+    raw.rsplit('\r').next().unwrap_or(raw).trim()
+}
+
 pub(crate) fn extract_json_error(stdout: &str, stderr: &str, default_msg: &str) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
         if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
@@ -779,7 +784,7 @@ impl Downloader {
             if let Some(stdout) = child.stdout.take() {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().flatten() {
-                    let line = line.trim();
+                    let line = clean_stdout_json_line(&line);
                     if line.starts_with('{') {
                         if let Ok(ev) = serde_json::from_str::<RawEvent>(line) {
                             match ev.event_type.as_str() {
@@ -932,6 +937,21 @@ mod tests {
         let stdout = r#"{"type": "error", "message": "Spotify search is not configured."}"#;
         let msg = extract_json_error(stdout, "", "No search results found.");
         assert_eq!(msg, "Spotify search is not configured.");
+    }
+
+    #[test]
+    fn test_clean_stdout_json_line_strips_cr_progress_prefix() {
+        let raw = "\r[download]  14.8% of 3.37MiB at 1.20MiB/s ETA 00:02\r{\"type\":\"progress\",\"percent\":14.8,\"speed\":\"1.20MiB/s\",\"eta\":\"00:02\",\"stage\":\"Downloading audio stream...\"}";
+        let cleaned = clean_stdout_json_line(raw);
+        assert!(cleaned.starts_with('{'));
+        let ev: RawEvent = serde_json::from_str(cleaned).expect("must parse JSON after CR");
+        assert_eq!(ev.event_type, "progress");
+        assert_eq!(ev.percent, Some(14.8));
+
+        let status_raw = "[download] 100% of 3.37MiB\r{\"type\":\"status\",\"stage\":\"Converting to MP3 audio...\"}";
+        let status_ev: RawEvent = serde_json::from_str(clean_stdout_json_line(status_raw)).unwrap();
+        assert_eq!(status_ev.event_type, "status");
+        assert_eq!(status_ev.stage.as_deref(), Some("Converting to MP3 audio..."));
     }
 
     #[test]
