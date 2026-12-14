@@ -6,6 +6,8 @@ All notable changes to Lyra are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-14
+
 ### Added
 
 - `LICENSE` (MIT), `SECURITY.md`, and `CODE_OF_CONDUCT.md`.
@@ -19,6 +21,28 @@ All notable changes to Lyra are documented here. The format follows
 ### Fixed
 
 - Build warnings in both the default and `--no-default-features` configurations.
+- YouTube `info` and `get` downloads failing under YouTube SABR by removing the
+  hardcoded `android`/`ios`/`web` `player_client` pin; suppress `yt-dlp`
+  progress output (`noprogress: True`) and strip `\r` prefixes so JSON progress
+  events stream cleanly.
+- Download worker JSON stdout error surfacing, Unix process-group cancellation
+  (`process_group(0)` + non-blocking reaper), async request sequencing,
+  concurrent download guard, and `ImageStageFailed` recovery.
+- Download form Lyrics row (`Tab`/`BackTab` trap and `Up` wrap), Cover Preview
+  synchronization (`←/→`, local pick, `c`/`Delete`, staging), `youtube` cover
+  source handling, remote `blur_pad`/focus processing, and explicit
+  `--lyrics-lang` handling.
+- Async Lyric Search (`g`) backed by `lrclib.search()` and `song_meta()`, with
+  `Esc` cancellation and active-track lyrics protection.
+- Modal input priority (`PlaylistIo`, `ThemePicker`, `LyricSearch`),
+  `PlaylistIo` centering, Kitty cover overlay hiding behind modals, stateful
+  scrolling in `GenrePicker`/`MoveTrack`/`SetCover`, directory-only `DirPicker`,
+  and small-terminal popup clamping.
+- Filtered selection indexing, `/` search auto-focus, Queue-replace folder
+  navigation, Browser `SetCover` APIC replacement and `EditTrack` safe rename
+  (including companion `.lrc`), Sleep timer pause guard, 1-song auto-advance,
+  mouse seekbar drag bounds, Visualizer idle state, and UTF-8 safe plugin toast
+  truncation.
 
 ### Changed
 

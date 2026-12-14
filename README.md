@@ -87,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/vincentlalo-long/lyra/main/scripts/
 # Or Minimal TUI (no Python, no network)
 curl -fsSL https://raw.githubusercontent.com/vincentlalo-long/lyra/main/scripts/install.sh | bash -s -- --minimal
 ```
-Pass `--dir <path>` to install elsewhere, `--version v0.3.4` to pin a release,
+Pass `--dir <path>` to install elsewhere, `--version v0.3.5` to pin a release,
 or `--no-verify` to skip the checksum. To read the script before running it,
 download [`scripts/install.sh`](scripts/install.sh) and run `bash install.sh`.
 
